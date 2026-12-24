@@ -205,6 +205,45 @@ test('a filter finds every matching item in history, however old', async () => {
   assert.ok((await board('view=me&open=asked')).past.some((p) => p.id === 'asked'));
 });
 
+test('a question can be answered, changed, cleared and undone, live or past', async () => {
+  await live('garden', 'Garden plan');
+  await past('trip', 'Trip to the coast');
+  for (const session of ['garden', 'trip']) {
+    const { id } = (await store.add(session, 'Which day?', { ask: true, actor: 'claude' })).docket.items[0];
+    const now = async () => (await store.read(session)).items.find((i) => i.id === id);
+    const given = await post('answer', { session, id, text: 'Tuesday' });
+    assert.equal(given.status, 200);
+    let item = await now();
+    assert.deepEqual([item.answer, item.answeredBy, item.owner, item.ask, item.state], ['Tuesday', 'me', 'claude', true, 'open']);
+
+    await post('answer', { session, id, text: 'Wednesday' });
+    assert.equal((await now()).answer, 'Wednesday');
+    const cleared = await post('answer', { session, id, text: '' });
+    assert.equal((await now()).answer, null);
+    assert.equal((await post('undo', { session, key: cleared.body.undo })).status, 200);
+    item = await now();
+    assert.deepEqual([item.answer, item.owner], ['Wednesday', 'claude']);
+  }
+  // The move is Claude's now, so neither the filter nor the mark says it waits for the owner.
+  const b = await board();
+  assert.deepEqual(b.counts, { all: 2, me: 0, claude: 2 });
+  assert.deepEqual([b.past[0].ask, b.past[0].answered, b.past[0].forMe], [false, 1, 0]);
+  assert.equal((await board('view=me')).past.length, 0);
+  assert.deepEqual((await board('view=claude')).past.map((p) => p.id), ['trip']);
+});
+
+test('an answer is refused when it is too long, or to something that is not a question', async () => {
+  await live('garden', 'Garden plan', 'Dig');
+  const { id } = (await store.add('garden', 'Which day?', { ask: true, actor: 'claude' })).change.after;
+  const long = await post('answer', { session: 'garden', id, text: 'x'.repeat(121) });
+  assert.deepEqual([long.status, long.body.code], [422, 'too_long']);
+  assert.match(long.body.message, /120/);
+  assert.equal((await post('answer', { session: 'garden', id, text: 'x'.repeat(120) })).status, 200);
+  const plain = await post('answer', { session: 'garden', id: 1, text: 'Yes' });
+  assert.deepEqual([plain.status, plain.body.code], [400, 'bad_input']);
+  assert.equal((await post('answer', { session: 'garden', id: 99, text: 'Yes' })).status, 404);
+});
+
 test('a write from another process reaches an open page within a second, repeatedly', async () => {
   await live('garden', 'Garden plan');
   await past('trip', 'Trip to the coast');

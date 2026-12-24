@@ -1,6 +1,6 @@
 /* Docket: one canary slip per conversation; past ones lie on the desk as an index.
    The mark at the left of a line says everything about it:
-   square = the owner's move, circle = Claude's, ? = a question for the owner,
+   square = the owner's move, circle = Claude's, ? = a question, red until it is answered,
    half full = in progress, ticked = done. Nothing else is printed on the line.
 
    Type, ratio 1.2: 14 / 17 / 20.5 / 24.5.  Space, unit 4. */
@@ -145,9 +145,9 @@ h3 { font-size: inherit; font-weight: inherit; }
   .head .name:hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
 }
 
-.item { display: flex; height: var(--row); -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
-.box { flex: none; width: var(--gutter); height: 100%; display: grid; place-items: center; }
-.words { flex: 1; min-width: 0; height: 100%; text-align: left; padding: 0 var(--side) 0 12px; display: flex; align-items: center; }
+.item { display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr); -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.box { flex: none; width: var(--gutter); height: var(--row); display: grid; place-items: center; }
+.words { min-width: 0; height: var(--row); text-align: left; padding: 0 var(--side) 0 12px; display: flex; align-items: center; }
 .words > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; text-wrap: balance; }
 .item[data-owner="claude"] { color: var(--muted); }
 .item[data-state="done"] { color: var(--muted); }
@@ -156,6 +156,19 @@ h3 { font-size: inherit; font-weight: inherit; }
 @media (hover: hover) {
   .box:hover, .words:hover { background: var(--press); }
 }
+
+/* A question's answer: one field, empty or filled, so saving moves nothing.
+   The room at its right is kept for Save and the count. */
+.reply { grid-column: 2; display: flex; align-items: flex-end; margin: -8px var(--side) 4px 12px; box-shadow: inset 0 -1px var(--line); color: var(--ink); -webkit-user-select: text; user-select: text; }
+.reply textarea { flex: 1; min-width: 0; min-height: 44px; padding: 12px 0; line-height: 20px; resize: none; overflow: hidden; display: block; }
+.reply.given { box-shadow: none; }
+.reply:is(.dirty, :focus-within) { box-shadow: inset 0 -2px var(--ink); }
+.reply textarea:focus-visible { outline: none; }
+.reply button { flex: none; width: 62px; height: 44px; display: grid; align-content: center; text-align: right; line-height: 18px; visibility: hidden; }
+.reply.dirty button { visibility: visible; }
+.reply button span { font-weight: 600; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.reply .count { min-width: 0; padding: 0; }
+.item[data-state="done"] .reply { color: var(--muted); }
 
 /* Older finished lines, folded */
 .more { display: block; width: 100%; height: var(--row); padding-left: calc(var(--gutter) + 12px); text-align: left; color: var(--muted); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
@@ -226,6 +239,9 @@ dialog::backdrop { background: rgb(19 20 19 / .3); }
 @media (min-width: 700px) {
   :root { --row: 36px; }
   .top { min-height: 72px; }
+  .reply { margin-top: -10px; }
+  .reply textarea { min-height: 36px; padding: 8px 0; }
+  .reply button { height: 36px; line-height: 16px; }
   dialog { inset: auto; top: var(--y, 20vh); left: var(--x, 20vw); width: 440px; margin: 0; padding: 16px 16px 8px; border-radius: 2px; }
   dialog::backdrop { background: rgb(19 20 19 / .18); }
 }

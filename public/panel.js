@@ -1,4 +1,5 @@
 const LIMIT = 60;
+const ANSWER_LIMIT = 120;
 const $ = (sel, root = document) => root.querySelector(sel);
 const phone = matchMedia('(max-width: 699px)');
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
@@ -23,8 +24,9 @@ function svg(tag, attrs, ...children) {
   return node;
 }
 
-// Square: the owner's. Circle: Claude's. ?: a question. Half full: in progress. Tick: done.
-function mark({ owner, state = 'open', ask = false }) {
+// Square: the owner's. Circle: Claude's. ?: a question, red while it waits for an answer.
+// Half full: in progress. Tick: done.
+function mark({ owner, state = 'open', ask = false, answer = null }) {
   const mine = owner === 'me';
   const parts = [];
   if (state === 'doing') {
@@ -35,7 +37,7 @@ function mark({ owner, state = 'open', ask = false }) {
     : svg('circle', { class: 'edge', cx: 10, cy: 10, r: 7.75 }));
   if (state === 'done') parts.push(svg('path', { class: 'tick', d: 'M6.2 10.4l2.6 2.7 5-6' }));
   else if (ask) parts.push(svg('text', { x: 10, y: 15.2 }, '?'));
-  return svg('svg', { class: `mark${ask && state !== 'done' ? ' ask' : ''}`, viewBox: '0 0 20 20', 'aria-hidden': 'true' }, ...parts);
+  return svg('svg', { class: `mark${ask && state !== 'done' ? (answer ? ' answered' : ' ask') : ''}`, viewBox: '0 0 20 20', 'aria-hidden': 'true' }, ...parts);
 }
 
 const plus = () => svg('svg', { class: 'mark plus', viewBox: '0 0 20 20', 'aria-hidden': 'true' },
@@ -147,7 +149,7 @@ undoButton.addEventListener('click', async () => {
 
 const slips = new Map(); // session id -> slip
 const itemKey = (session, id) => `${session} ${id}`;
-const shown = (item) => filter === 'all' || item.owner === filter;
+const matches = (item) => filter === 'all' || item.owner === filter;
 const nameOf = ({ title, cwd, id }) => title || cwd?.split('/').filter(Boolean).pop() || id.slice(0, 8);
 
 const DAY = 86_400_000;
@@ -192,6 +194,8 @@ function render(force = false) {
     fillSlip(slip, form, p, p.docket, force);
   }));
 
+  // A field can only be measured once its slip is on the page.
+  document.querySelectorAll('.reply textarea').forEach(fitReply);
   $('main').removeAttribute('aria-busy');
   $('#past').dataset.view = filter;
   $('#now-none').hidden = board.now.length > 0;
@@ -253,14 +257,14 @@ function makeSlip(id) {
     render();
     slip.ul.children[last]?.querySelector('.words').focus({ preventScroll: true });
   });
-  const inUse = () => Boolean(tidy(input.value)) || node.contains(document.activeElement)
+  const inUse = () => Boolean(tidy(input.value)) || node.querySelector('.reply.dirty') || node.contains(document.activeElement)
     || (sheet.open && sheetSession === id) || (docketSheet.open && docketSession === id);
   const slip = { id, node, line, input, composer, inUse, more, allDone: false, ul: $('ul', node), none: $('.none', node), rows: new Map() };
   return slip;
 }
 
-function tally(node, { open, forMe, done }) {
-  const parts = [open && `${open} open`, forMe && `${forMe} for you`, done && `${done} done`].filter(Boolean);
+function tally(node, { open, forMe, answered, done }) {
+  const parts = [open && `${open} open`, forMe && `${forMe} for you`, answered && `${answered} answered`, done && `${done} done`].filter(Boolean);
   node.replaceChildren(...parts.flatMap((text, i) => [i ? el('span', 'dot', '·') : '', text.endsWith('you') ? el('b', '', text) : text]));
 }
 
@@ -303,7 +307,7 @@ function fillSlip(slip, form, session, docket, force) {
 }
 
 function fillItems(slip, docket, full, force) {
-  let items = docket.items.filter(shown);
+  let items = docket.items.filter((item) => matches(item) || worked.has(itemKey(slip.id, item.id)));
   // Finished lines pile up in a long conversation: the last few show, the rest on request.
   const settled = items.filter((item) => item.state === 'done' && !worked.has(itemKey(slip.id, item.id)))
     .sort((a, b) => String(b.doneAt).localeCompare(String(a.doneAt)) || b.id - a.id);
@@ -330,6 +334,7 @@ function fillItems(slip, docket, full, force) {
       focused?.focus({ preventScroll: true });
     }
   });
+  for (const input of ul.querySelectorAll('.reply textarea')) fitReply(input);
   if (!calm.matches) {
     const top = ul.getBoundingClientRect().top;
     for (const [id, row] of rows) {
@@ -349,7 +354,8 @@ function makeRow(session, id) {
   box.type = words.type = 'button';
   words.setAttribute('aria-haspopup', 'dialog');
   words.append(el('span'));
-  row.append(box, words);
+  const reply = makeReply(session, id, words);
+  row.append(box, words, reply);
 
   let timer;
   let held = false;
@@ -357,7 +363,7 @@ function makeRow(session, id) {
   const release = () => { clearTimeout(timer); row.classList.remove('held'); };
   row.addEventListener('pointerdown', (event) => {
     held = false;
-    if (event.button !== 0) return;
+    if (event.button !== 0 || reply.contains(event.target)) return;
     from = [event.clientX, event.clientY];
     timer = setTimeout(() => { held = true; row.classList.add('held'); openSheet(session, id, row); }, 450);
   });
@@ -365,9 +371,10 @@ function makeRow(session, id) {
     if (from && Math.hypot(event.clientX - from[0], event.clientY - from[1]) > 10) release();
   });
   for (const type of ['pointerup', 'pointercancel', 'pointerleave']) row.addEventListener(type, release);
-  row.addEventListener('contextmenu', (event) => { event.preventDefault(); release(); openSheet(session, id, row); });
+  row.addEventListener('contextmenu', (event) => { if (reply.contains(event.target)) return; event.preventDefault(); release(); openSheet(session, id, row); });
   row.addEventListener('click', (event) => {
     if (held) { held = false; event.preventDefault(); return; }
+    if (reply.contains(event.target)) return;
     if (event.target.closest('.words')) return openSheet(session, id, row);
     const item = findItem(session, id);
     if (item) setState(session, item, item.state === 'done' ? 'open' : 'done');
@@ -376,22 +383,94 @@ function makeRow(session, id) {
 }
 
 function fillRow(row, item, force) {
-  const looks = JSON.stringify([item.text, item.state, item.owner, item.ask]);
+  const looks = JSON.stringify([item.text, item.state, item.owner, item.ask, item.answer]);
   if (!force && row.dataset.looks === looks) return;
   row.dataset.looks = looks;
   row.dataset.state = item.state;
   row.dataset.owner = item.owner;
-  const [box, words] = row.children;
+  const [box, words, reply] = row.children;
+  fillReply(reply, item);
   box.replaceChildren(mark(item));
   box.setAttribute('aria-label', `${item.state === 'done' ? 'Reopen' : 'Mark done'}: ${item.text}`);
   words.firstChild.textContent = item.text;
   words.setAttribute('aria-label', [
     item.text,
     item.owner === 'me' ? 'yours' : 'Claude’s',
-    item.ask && item.state !== 'done' && 'waiting on your answer',
+    item.ask && item.state !== 'done' && (item.answer ? 'answered' : 'waiting on your answer'),
     { doing: 'in progress', done: 'done' }[item.state],
   ].filter(Boolean).join(', '));
 }
+
+// --- the line under a question: his answer, written and kept in the same field -------
+
+function makeReply(session, id, words) {
+  const form = el('form', 'reply');
+  form.innerHTML = '<textarea rows="1" placeholder="Answer" autocomplete="off" enterkeyhint="done"></textarea>'
+    + '<button type="submit"><span></span><output class="count"></output></button>';
+  const input = $('textarea', form);
+  input.addEventListener('input', () => refreshReply(form));
+  input.addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    if (event.key === 'Enter') { event.preventDefault(); form.requestSubmit(); }
+    if (event.key === 'Escape') { input.value = input.dataset.was; refreshReply(form); }
+  });
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const text = tidy(input.value);
+    if (form.classList.contains('sending')) return;
+    if (text === input.dataset.was) return input.blur();
+    form.classList.add('sending');
+    hold();
+    worked.add(itemKey(session, id));
+    const ok = await change('answer', { session, id, text }, text ? 'Answered' : 'Answer cleared');
+    form.classList.remove('sending');
+    if (!ok) return;
+    const item = findItem(session, id);
+    if (item) { input.value = item.answer ?? ''; refreshReply(form); }
+    if (document.activeElement === input || form.contains(document.activeElement)) {
+      if (touch.matches) document.activeElement.blur(); // puts the keyboard away
+      else words.focus({ preventScroll: true });
+    }
+  });
+  return form;
+}
+
+function fillReply(form, item) {
+  const input = $('textarea', form);
+  const now = item.answer ?? '';
+  form.hidden = !item.ask || (item.state === 'done' && !now);
+  form.classList.toggle('given', Boolean(now));
+  input.setAttribute('aria-label', `Your answer: ${item.text}`);
+  // Changed elsewhere: follow it, unless you are in the middle of writing.
+  if (input.dataset.was === undefined || tidy(input.value) === input.dataset.was) input.value = now;
+  input.dataset.was = now;
+  refreshReply(form);
+}
+
+function refreshReply(form) {
+  const input = $('textarea', form);
+  const button = $('button', form);
+  const dirty = tidy(input.value) !== input.dataset.was;
+  form.classList.toggle('dirty', dirty);
+  button.firstChild.textContent = tidy(input.value) ? 'Save' : 'Clear';
+  showCount($('.count', form), input.value, ANSWER_LIMIT);
+  fitReply(input);
+}
+function fitReply(input) {
+  const { value } = input;
+  const width = input.clientWidth;
+  if (!width || (input.fitted === value && input.fittedAt === width)) return;
+  input.style.height = 'auto';
+  input.style.height = `${input.scrollHeight}px`;
+  input.fitted = value;
+  input.fittedAt = width;
+}
+let fitWidth = innerWidth;
+addEventListener('resize', () => {
+  if (innerWidth === fitWidth) return;
+  fitWidth = innerWidth;
+  document.querySelectorAll('.reply textarea').forEach(fitReply);
+});
 
 const docketOf = (session) => board.now.find((d) => d.session.id === session) ?? board.past.find((p) => p.id === session)?.docket;
 const findItem = (session, id) => docketOf(session)?.items.find((i) => i.id === id);
@@ -408,10 +487,10 @@ function setState(session, item, state) {
 
 const tidy = (text) => text.replace(/\s+/g, ' ').trim();
 
-function showCount(output, text) {
+function showCount(output, text, limit = LIMIT) {
   const n = [...tidy(text)].length;
-  output.textContent = n ? `${n} / ${LIMIT}` : '';
-  output.classList.toggle('over', n > LIMIT);
+  output.textContent = n ? `${n} / ${limit}` : '';
+  output.classList.toggle('over', n > limit);
   return n;
 }
 

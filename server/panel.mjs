@@ -4,7 +4,7 @@
 //
 //   GET  /api/board?view=all|me|claude&history=12&open=<id>,<id>   what the page shows
 //   GET  /api/events                                               "change" when that differs
-//   POST /api/{add,state,give,edit,drop,goal,title,undo}           { session, ... }
+//   POST /api/{add,state,give,edit,answer,drop,goal,title,undo}           { session, ... }
 
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -102,6 +102,7 @@ export function createPanel({ store, log = console }) {
     state: (b) => store.setState(b.session, b.id, b.state, as),
     give: (b) => store.give(b.session, b.id, b.owner, as),
     edit: (b) => store.edit(b.session, b.id, b.text, as),
+    answer: (b) => store.answer(b.session, b.id, b.text, as),
     drop: (b) => store.drop(b.session, b.id, as),
     goal: (b) => store.setGoal(b.session, b.text, as),
     title: (b) => store.setTitle(b.session, b.title, as),
@@ -165,7 +166,7 @@ export function createPanel({ store, log = console }) {
       past: await Promise.all(past.map(async (s) => {
         const wanted = view !== 'all' || open.has(s.id);
         const docket = wanted || s.forMe ? await full(s) : null;
-        const ask = Boolean(docket?.items.some((i) => i.ask && i.state !== 'done'));
+        const ask = Boolean(docket?.items.some((i) => i.ask && !i.answer && i.state !== 'done'));
         return { ...s, ask, docket: wanted ? docket : null };
       })),
       total: view === 'all' ? ended.length : past.length,
