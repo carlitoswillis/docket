@@ -2,7 +2,7 @@
   "name": "docket",
   "version": "1.0.0",
   "private": true,
-  "description": "A tiny shared to-do list for one person and their Claude sessions",
+  "description": "A tiny to-do list for each Claude Code conversation, with history",
   "type": "module",
   "bin": { "docket": "bin/docket" },
   "scripts": { "test": "node --test" },

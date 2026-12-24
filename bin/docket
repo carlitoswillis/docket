@@ -1,99 +1,233 @@
 #!/usr/bin/env node
+import fs from 'node:fs';
 import * as store from '../lib/store.mjs';
 
-const HELP = `docket                                   everything open
-docket <topic>                           one topic
-docket add <topic> "<text>" [--me|--claude] [--ask]
+const HELP = `docket                              this conversation's docket
+docket add "<text>" [--me|--claude] [--ask]
 docket start|done|reopen <id>
 docket give <id> --me|--claude
 docket edit <id> "<text>"
-docket goal <topic> "<text>"
-docket drop <id>                         archive without doing
-docket undo                              reverse the last change
-Options: --json, --as <name>`;
+docket goal "<text>"                "" clears it
+docket title "<text>"
+docket drop <id>
+docket undo                         reverse this docket's last change
+docket history                      past conversations
+docket show <conversation>          any docket, past or live
+docket heartbeat [--title "<t>"]    for hooks: this conversation is alive
+docket end                          for hooks: it is over
+Options: --session <id, start of an id, or title>, --json, --as <name>
+Outside a conversation, docket alone lists the live and recent ones.`;
+
+const RECENT = 5;
 
 class UsageError extends Error {}
+
+const VALUES = ['as', 'session', 'title'];
+const SWITCHES = ['me', 'claude', 'ask', 'json', 'help'];
 
 function parseArgs(argv) {
   const words = [], flags = {};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    const name = arg.slice(2);
     if (arg === '--') { words.push(...argv.slice(i + 1)); break; }
-    if (arg === '--as') {
-      flags.as = argv[++i];
-      if (!flags.as) throw new UsageError('--as needs a name.');
-    } else if (['--me', '--claude', '--ask', '--json', '--help'].includes(arg)) flags[arg.slice(2)] = true;
-    else if (arg === '-h') flags.help = true;
-    else if (arg.startsWith('--')) throw new UsageError(`Unknown option ${arg}. Put -- before text that starts with dashes.`);
-    else words.push(arg);
+    if (arg === '-h') flags.help = true;
+    else if (!arg.startsWith('--')) words.push(arg);
+    else if (SWITCHES.includes(name)) flags[name] = true;
+    else if (VALUES.includes(name)) {
+      flags[name] = argv[++i];
+      if (!flags[name] && name !== 'title') throw new UsageError(`${arg} needs a value.`);
+    } else throw new UsageError(`Unknown option ${arg}. Put -- before text that starts with dashes.`);
   }
   if (flags.me && flags.claude) throw new UsageError('Pick one of --me and --claude.');
   if (flags.ask && flags.claude) throw new UsageError('--ask is a question for the owner, so it cannot be --claude.');
   return { words, flags, owner: flags.me ? 'me' : flags.claude ? 'claude' : undefined };
 }
 
-const state = (to) => ({ args: ['id'], run: ([id], o) => store.setState(id, to, o) });
-const COMMANDS = {
-  add: { args: ['topic', '"text"'], flags: ['me', 'claude', 'ask'], run: ([t, text], o) => store.add(t, text, o) },
+const state = (to) => ({ args: ['id'], run: (s, [id], o) => store.setState(s, id, to, o) });
+const WRITES = {
+  add: { args: ['"text"'], flags: ['me', 'claude', 'ask'], run: (s, [text], o) => store.add(s, text, o) },
   start: state('doing'),
   done: state('done'),
   reopen: state('open'),
   give: {
     args: ['id'], flags: ['me', 'claude'],
-    run: ([id], o) => {
+    run: (s, [id], o) => {
       if (!o.owner) throw new UsageError('Say who: docket give <id> --me or --claude.');
-      return store.give(id, o.owner, o);
+      return store.give(s, id, o.owner, o);
     },
   },
-  edit: { args: ['id', '"text"'], run: ([id, text], o) => store.edit(id, text, o) },
-  goal: { args: ['topic', '"text"'], run: ([t, text], o) => store.setGoal(t, text, o) },
-  drop: { args: ['id'], run: ([id], o) => store.drop(id, o) },
-  undo: { args: [], run: (_, o) => store.undo(o) },
+  edit: { args: ['id', '"text"'], run: (s, [id, text], o) => store.edit(s, id, text, o) },
+  goal: { args: ['"text"'], run: (s, [text], o) => store.setGoal(s, text, o) },
+  title: { args: ['"text"'], run: (s, [text], o) => store.setTitle(s, text, o) },
+  drop: { args: ['id'], run: (s, [id], o) => store.drop(s, id, o) },
+  undo: { args: [], run: (s, _, o) => store.undo(s, o) },
 };
+const READS = { history: { args: [] }, show: { args: ['conversation'] } };
+const HOOKS = { heartbeat: { args: [], flags: ['title'] }, end: { args: [] } };
+const COMMANDS = { ...WRITES, ...READS, ...HOOKS };
+
+// --- which conversation -----------------------------------------------------
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+async function resolve(wanted) {
+  const all = await store.list();
+  const low = wanted.trim().toLowerCase();
+  const byId = all.find((s) => s.id.toLowerCase() === low);
+  if (byId) return byId.id;
+  const byTitle = all.filter((s) => s.title?.toLowerCase() === low);
+  const found = byTitle.length ? byTitle : all.filter((s) => low && s.id.toLowerCase().startsWith(low));
+  if (found.length === 1) return found[0].id;
+  if (found.length) {
+    throw new store.DocketError('bad_input', `"${wanted}" fits ${found.length} conversations. Use an id:\n${rows(found, all)}`);
+  }
+  if (UUID.test(low)) return low; // a conversation that has no docket yet
+  throw new store.DocketError('not_found', `No conversation "${wanted}". docket history lists the past ones.`);
+}
+
+// --- output -------------------------------------------------------------------
+
+const isEmpty = (s) => !s.open && !s.done && !s.title;
+
+// The start of the id, long enough to be the only one.
+function shortId(id, all) {
+  let n = 8;
+  while (n < id.length && all.some((s) => s.id !== id && s.id.toLowerCase().startsWith(id.slice(0, n).toLowerCase()))) n++;
+  return id.slice(0, n);
+}
+
+function day(iso) {
+  if (!iso) return '          ';
+  const d = new Date(iso);
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+}
+
+function rows(sessions, all) {
+  const table = sessions.map((s) => [
+    shortId(s.id, all),
+    s.live ? 'live      ' : day(s.endedAt ?? s.lastSeenAt ?? s.startedAt),
+    `${s.open} open${s.forMe ? ` (${s.forMe} @me)` : ''}, ${s.done} done`,
+    store.nameOf(s),
+  ]);
+  const width = [0, 1, 2].map((i) => Math.max(...table.map((r) => r[i].length)));
+  return table.map((r) => r.map((cell, i) => (i < 3 ? cell.padEnd(width[i]) : cell)).join('  ')).join('\n');
+}
+
+function historyText(past, all, limit = Infinity) {
+  const kept = past.filter((s) => !isEmpty(s));
+  const shown = kept.slice(0, limit);
+  const empty = past.length - kept.length;
+  return [
+    shown.length ? rows(shown, all) : 'No history yet.',
+    ...(kept.length > shown.length ? [`(${kept.length - shown.length} more: docket history)`] : []),
+    ...(empty && limit === Infinity ? [`(${empty} empty, not shown)`] : []),
+  ].join('\n');
+}
+
+function overviewText(all) {
+  const live = all.filter((s) => s.live);
+  return `Live\n${live.length ? rows(live, all) : 'No live conversations.'}\n\n` +
+    `History\n${historyText(all.filter((s) => !s.live), all, RECENT)}`;
+}
+
+function printDocket(docket, json) {
+  console.log(json ? JSON.stringify(docket, null, 2) : store.formatDocket(docket));
+  for (const { line, text } of docket.unparsed) {
+    console.error(`note: sessions/${docket.session.id}.md line ${line} not understood, left as is: ${text}`);
+  }
+}
+
+// --- hooks ----------------------------------------------------------------------
+
+// Hooks get JSON on stdin. Anything else may leave stdin open without ever
+// writing to it, so this waits only briefly.
+function hookInput() {
+  let piped = false;
+  try {
+    const stat = fs.fstatSync(0);
+    piped = stat.isFIFO() || stat.isSocket() || stat.isFile();
+  } catch { /* no stdin */ }
+  if (!piped) return {};
+  return new Promise((done) => {
+    let text = '';
+    const finish = () => {
+      clearTimeout(timer);
+      process.stdin.destroy();
+      try { done(JSON.parse(text) ?? {}); } catch { done({}); }
+    };
+    const timer = setTimeout(finish, 250);
+    process.stdin.setEncoding('utf8').on('data', (d) => { text += d; }).on('end', finish).on('error', finish);
+  });
+}
+
+// Silent whatever happens: a hook must never get in the conversation's way.
+async function runHook(name, flags) {
+  try {
+    const input = await hookInput();
+    const session = flags.session ?? input.session_id ?? store.sessionId();
+    if (!session) return;
+    if (name === 'end') await store.end(session);
+    else await store.heartbeat(session, { cwd: input.cwd ?? process.cwd(), title: flags.title });
+  } catch { /* silent */ }
+}
+
+// --- main -------------------------------------------------------------------------
 
 async function main() {
   const { words, flags, owner } = parseArgs(process.argv.slice(2));
   if (flags.help || words[0] === 'help') return console.log(HELP);
 
-  const command = Object.hasOwn(COMMANDS, words[0] ?? '') ? COMMANDS[words[0]] : null;
-  const stray = ['me', 'claude', 'ask'].find((f) => flags[f] && !command?.flags?.includes(f));
+  const [name, ...args] = words;
+  const command = name === undefined ? { args: [] } : Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : null;
+  if (!command) {
+    throw new UsageError(`Unknown command "${name}". Try docket help. (There are no topics: each conversation has its own docket.)`);
+  }
+  const stray = ['me', 'claude', 'ask', 'title'].find((f) => flags[f] !== undefined && !command.flags?.includes(f));
   if (stray) throw new UsageError(`--${stray} does not apply here.`);
+  if (args.length !== command.args.length) {
+    const want = ['docket', name, ...command.args.map((a) => (a.startsWith('"') ? a : `<${a}>`))].join(' ');
+    throw new UsageError(`Usage: ${want}${args.length > command.args.length ? '  (put text with spaces in quotes; no topic is needed)' : ''}`);
+  }
 
-  if (command) {
-    const args = words.slice(1);
-    if (args.length !== command.args.length) {
-      const want = ['docket', words[0], ...command.args.map((a) => (a.startsWith('"') ? a : `<${a}>`))].join(' ');
-      throw new UsageError(`Usage: ${want}${args.length > command.args.length ? '  (quote names and text with spaces)' : ''}`);
+  if (Object.hasOwn(HOOKS, name ?? '')) return runHook(name, flags);
+
+  // Only the conversation this runs in is alive because of it. One named with
+  // --session may be history, and working on it does not bring it back.
+  const here = store.sessionId();
+  if (here) await store.heartbeat(here, { cwd: process.cwd() }).catch(() => {});
+
+  if (name === 'history') {
+    const all = await store.list();
+    const past = all.filter((s) => !s.live);
+    return console.log(flags.json ? JSON.stringify(past, null, 2) : historyText(past, all));
+  }
+  if (name === 'show') return printDocket(await store.read(await resolve(args[0])), flags.json);
+
+  const session = flags.session ? await resolve(flags.session) : here;
+
+  if (Object.hasOwn(WRITES, name ?? '')) {
+    if (!session) {
+      throw new UsageError('This is not running inside a conversation, so say which docket to change: ' +
+        '--session <id, start of an id, or title>. docket alone lists them.');
     }
     const actor = flags.as ?? (process.stdout.isTTY ? 'me' : 'claude');
-    const result = await command.run(args, { owner, ask: Boolean(flags.ask), actor });
+    const result = await command.run(session, args, { owner, ask: Boolean(flags.ask), actor });
     if (flags.json) return console.log(JSON.stringify(result, null, 2));
     const { undid, before, after, noop } = result.change;
     if (undid) console.log(`undid ${undid.action} ${(before ?? after)?.id ?? ''}`.trimEnd() + ` by ${undid.actor}`);
     if (noop) console.error('(no change)');
-    return console.log(store.formatTopic(result.topic));
+    return printDocket(result.docket);
   }
 
-  if (words.length > 1) throw new UsageError(`Unknown command "${words[0]}". Try docket help.`);
-  const all = await store.read();
-  let out = all;
-  if (words.length) {
-    out = all.topics.find((t) => t.name.toLowerCase() === words[0].trim().toLowerCase());
-    if (!out) {
-      const names = all.topics.map((t) => t.name).join(', ') || 'none yet';
-      throw new store.DocketError('not_found', `No topic "${words[0]}". Topics: ${names}.`);
-    }
-  }
-  console.log(flags.json ? JSON.stringify(out, null, 2) : words.length ? store.formatTopic(out) : store.formatAll(all));
-  for (const { line, text } of all.unparsed) console.error(`note: docket.md line ${line} not understood, left as is: ${text}`);
+  if (session) return printDocket(await store.read(session), flags.json);
+  const all = await store.list();
+  console.log(flags.json ? JSON.stringify(all, null, 2) : overviewText(all));
 }
 
 main().catch((error) => {
-  if (error instanceof UsageError) {
+  if (error instanceof UsageError || error instanceof store.DocketError) {
     console.error(error.message);
-    process.exitCode = 2;
-  } else if (error instanceof store.DocketError || error.code === 'busy') {
-    console.error(error.message);
-    process.exitCode = 1;
+    process.exitCode = error instanceof UsageError ? 2 : 1;
   } else throw error;
 });
