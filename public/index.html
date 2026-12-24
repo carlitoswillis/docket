@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Docket</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#d6dad8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131413" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-title" content="Docket">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="stylesheet" href="panel.css">
+<script type="module" src="panel.js"></script>
+</head>
+<body>
+<header class="top">
+  <h1>Docket</h1>
+  <fieldset class="filter">
+    <legend class="hush">Show</legend>
+    <label><input type="radio" name="filter" value="all"><span>All <b data-count="all"></b></span></label>
+    <label><input type="radio" name="filter" value="me"><span><i data-glyph="me"></i>Mine <b data-count="me"></b></span></label>
+    <label><input type="radio" name="filter" value="claude"><span><i data-glyph="claude"></i>Claude’s <b data-count="claude"></b></span></label>
+  </fieldset>
+</header>
+
+<main id="topics" aria-busy="true"></main>
+
+<footer class="foot">
+  <button type="button" class="plain" id="new-topic">New topic</button>
+  <span id="offline" role="status"></span>
+  <details id="unparsed" hidden>
+    <summary></summary>
+    <ul></ul>
+  </details>
+</footer>
+
+<dialog id="sheet" aria-labelledby="sheet-topic">
+  <form method="dialog" id="sheet-form">
+    <p id="sheet-topic" class="sheet-topic"></p>
+    <div class="field">
+      <textarea id="sheet-text" rows="2" aria-label="Wording" autocomplete="off" enterkeyhint="done"></textarea>
+      <output class="count" for="sheet-text"></output>
+    </div>
+    <p class="problem" role="alert"></p>
+    <div class="choices" id="sheet-state" role="group" aria-label="State">
+      <button type="button" data-state="open"><i></i>Open</button>
+      <button type="button" data-state="doing"><i></i>In progress</button>
+      <button type="button" data-state="done"><i></i>Done</button>
+    </div>
+    <div class="choices" id="sheet-owner" role="group" aria-label="Whose move">
+      <button type="button" data-owner="me"><i></i>Mine</button>
+      <button type="button" data-owner="claude"><i></i>Claude’s</button>
+    </div>
+    <div class="ends">
+      <button type="button" class="plain" id="sheet-drop">Drop</button>
+      <button type="button" class="plain" data-close>Close</button>
+      <button type="submit" class="solid" id="sheet-save">Save wording</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="topic-sheet" aria-labelledby="topic-title">
+  <form method="dialog" id="topic-form">
+    <p id="topic-title" class="sheet-topic">New topic</p>
+    <div class="field"><input id="topic-name" aria-label="Topic name" placeholder="Name" autocomplete="off" enterkeyhint="next"></div>
+    <div class="field compose">
+      <button type="button" class="box" data-toggle-owner></button>
+      <input id="topic-first" aria-label="First item" placeholder="First item" autocomplete="off" enterkeyhint="done">
+      <output class="count" for="topic-first"></output>
+    </div>
+    <p class="problem" role="alert"></p>
+    <div class="ends">
+      <button type="button" class="plain" data-close>Close</button>
+      <button type="submit" class="solid">Add topic</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" role="status" aria-live="polite"><span></span><button type="button" class="plain" hidden>Undo</button></div>
+<noscript>Docket needs JavaScript.</noscript>
+</body>
+</html>

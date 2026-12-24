@@ -1,0 +1,12 @@
+{
+  "name": "Docket",
+  "short_name": "Docket",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#d6dad8",
+  "theme_color": "#d6dad8",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "icon.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}
