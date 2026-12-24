@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import * as store from '../lib/store.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/migrate-topics.mjs', import.meta.url));
+const NO_ANSWER = { answer: null, answeredAt: null, answeredBy: null };
 const LIST = `stray note
 # Garden
 goal: Ready for planting
@@ -57,10 +58,10 @@ test('each topic becomes a history docket; the old files move to legacy/ unchang
   });
   assert.equal(garden.goal, 'Ready for planting');
   assert.deepEqual(garden.items, [
-    { id: 3, text: 'Raised beds or pots?', state: 'open', owner: 'me', ask: true, doneAt: null },
-    { id: 6, text: 'Ask about the fence?', state: 'open', owner: 'me', ask: false, doneAt: null },
-    { id: 5, text: 'Draft a planting calendar', state: 'doing', owner: 'claude', ask: false, doneAt: null },
-    { id: 4, text: 'Measure the plot', state: 'done', owner: 'claude', ask: false, doneAt: '2026-03-14' },
+    { id: 3, text: 'Raised beds or pots?', state: 'open', owner: 'me', ask: true, doneAt: null, ...NO_ANSWER },
+    { id: 6, text: 'Ask about the fence?', state: 'open', owner: 'me', ask: false, doneAt: null, ...NO_ANSWER },
+    { id: 5, text: 'Draft a planting calendar', state: 'doing', owner: 'claude', ask: false, doneAt: null, ...NO_ANSWER },
+    { id: 4, text: 'Measure the plot', state: 'done', owner: 'claude', ask: false, doneAt: '2026-03-14', ...NO_ANSWER },
   ]);
   assert.deepEqual(garden.unparsed.map((u) => u.text), ['not an item']);
   assert.deepEqual((await store.read('topic-kitchen')).items.map((i) => i.id), [1, 2]);

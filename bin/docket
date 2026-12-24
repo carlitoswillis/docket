@@ -6,6 +6,7 @@ const HELP = `docket                              this conversation's docket
 docket add "<text>" [--me|--claude] [--ask]
 docket start|done|reopen <id>
 docket give <id> --me|--claude
+docket answer <id> "<text>"         answer a question; "" takes it back
 docket edit <id> "<text>"
 docket goal "<text>"                "" clears it
 docket title "<text>"
@@ -57,6 +58,7 @@ const WRITES = {
       return store.give(s, id, o.owner, o);
     },
   },
+  answer: { args: ['id', '"text"'], run: (s, [id, text], o) => store.answer(s, id, text, o) },
   edit: { args: ['id', '"text"'], run: (s, [id, text], o) => store.edit(s, id, text, o) },
   goal: { args: ['"text"'], run: (s, [text], o) => store.setGoal(s, text, o) },
   title: { args: ['"text"'], run: (s, [text], o) => store.setTitle(s, text, o) },
@@ -88,6 +90,11 @@ async function resolve(wanted) {
 
 // --- output -------------------------------------------------------------------
 
+function counts({ open, forMe, answered, done }) {
+  const parts = [forMe && `${forMe} @me`, answered && `${answered} answered`].filter(Boolean);
+  return `${open} open${parts.length ? ` (${parts.join(', ')})` : ''}, ${done} done`;
+}
+
 const isEmpty = (s) => !s.open && !s.done && !s.title;
 
 // The start of the id, long enough to be the only one.
@@ -107,7 +114,7 @@ function rows(sessions, all) {
   const table = sessions.map((s) => [
     shortId(s.id, all),
     s.live ? 'live      ' : day(s.endedAt ?? s.lastSeenAt ?? s.startedAt),
-    `${s.open} open${s.forMe ? ` (${s.forMe} @me)` : ''}, ${s.done} done`,
+    counts(s),
     store.nameOf(s),
   ]);
   const width = [0, 1, 2].map((i) => Math.max(...table.map((r) => r[i].length)));

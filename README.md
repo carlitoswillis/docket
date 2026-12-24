@@ -29,6 +29,7 @@ docket                                   this conversation's docket
 docket add "<text>" [--me|--claude] [--ask]
 docket start|done|reopen <id>
 docket give <id> --me|--claude
+docket answer <id> "<text>"              answer a question; "" takes it back
 docket edit <id> "<text>"
 docket goal "<text>"
 docket title "<text>"
@@ -46,11 +47,12 @@ history. To change a docket from there, or another conversation's docket, name i
 docket done 3 --session Garden
 ```
 
-`--ask` marks a question that is waiting on you. `--json` prints JSON. `--as <name>`
+`--ask` marks a question that is waiting on you. Answering it makes it Claude's move: the
+item stays open, with your answer under it, until Claude has acted on it. `--json` prints JSON. `--as <name>`
 sets who the log says made the change; otherwise it is `me` in a terminal and `claude`
 elsewhere.
 
-Limits: 60 characters an item, 7 open items a docket. Finished items stay.
+Limits: 60 characters an item, 120 an answer, 7 open items a docket. Finished items stay.
 
 ## History
 
@@ -80,14 +82,15 @@ A docket is plain Markdown:
 ```
 # Garden
 goal: Ready for planting by the first warm week
-- [ ] Raised beds or pots? @me ? ^1
+- [ ] Raised beds or pots? @claude ? ^1
+  answer: Raised beds by:me at:2026-03-15T09:30:00.000Z
 - [~] Draft a planting calendar @claude ^3
 - [x] Measure the plot @claude done:2026-03-14 ^2
 ```
 
 `[~]` is in progress. `^1` is the item's id, `done:` the day it was finished. Hand
-edits are fine: leave both off a new line and the next read fills them in. A line
-Docket cannot parse stays where it is and is reported.
+edits are fine: leave both off a new line and the next read fills them in. To answer a
+question by hand, type `answer: <text>` on the line under it. A line Docket cannot parse stays where it is and is reported.
 
 Several processes can write at once; each write takes that docket's lock and replaces
 the file in one step. Git ignores `data/`. Set `DOCKET_DIR` to use another folder.

@@ -32,6 +32,8 @@ const refuses = (promise, code, ...patterns) => assert.rejects(promise, (e) => {
   return true;
 });
 
+const NO_ANSWER = { answer: null, answeredAt: null, answeredBy: null };
+
 test('an unknown conversation reads as empty and creates no files', async () => {
   assert.deepEqual(await store.read(S), {
     session: { id: S, title: null, cwd: null, startedAt: null, lastSeenAt: null, endedAt: null, live: false },
@@ -58,8 +60,8 @@ test('add returns the docket and the change; the first one creates the record', 
   await store.add(S, 'One', { actor: 'a' });
   const { docket, change } = await store.add(S, 'Two?', { ask: true, actor: 'b' });
   assert.deepEqual(docket.items, [
-    { id: 2, text: 'Two?', state: 'open', owner: 'me', ask: true, doneAt: null },
-    { id: 1, text: 'One', state: 'open', owner: 'claude', ask: false, doneAt: null },
+    { id: 2, text: 'Two?', state: 'open', owner: 'me', ask: true, doneAt: null, ...NO_ANSWER },
+    { id: 1, text: 'One', state: 'open', owner: 'claude', ask: false, doneAt: null, ...NO_ANSWER },
   ]);
   assert.deepEqual(docket, await store.read(S));
   assert.deepEqual([change.action, change.actor], ['add', 'b']);
@@ -133,13 +135,19 @@ test('undo reverses every kind of change, across actors, back to nothing', async
   await step(() => store.give(S, 1, 'me', { actor: 'me' }));
   await step(() => store.edit(S, 1, 'Reworded', { actor: 'claude' }));
   await step(() => store.drop(S, 1, { actor: 'me' }));
+  await step(() => store.add(S, 'Pots?', { ask: true }));
+  await step(() => store.answer(S, 3, 'Yes', { actor: 'me' }));
+  await step(() => store.answer(S, 3, 'No', { actor: 'claude' }));
+  await step(() => store.answer(S, 3, '', { actor: 'me' }));
+  await step(() => store.answer(S, 3, 'Yes', { actor: 'me' }));
+  await step(() => store.drop(S, 3));
   while (snaps.length) {
     const { change } = await store.undo(S, { actor: 'panel' });
     assert.equal(change.actor, 'panel');
     assert.deepEqual(await store.read(S), snaps.pop());
   }
   await refuses(store.undo(S), 'nothing_to_undo');
-  assert.equal(log().filter((e) => e.action === 'undo').length, 11);
+  assert.equal(log().filter((e) => e.action === 'undo').length, 17);
 });
 
 test('undo leaves a later hand edit to the rest of the line alone', async () => {
@@ -325,5 +333,104 @@ test('every write, heartbeats included, changes something under sessions/', asyn
     await write();
     assert.notEqual(stamp(), last);
     last = stamp();
+  }
+});
+
+test('an answer hands the question to Claude and stays with it', async () => {
+  at('2026-12-23T10:00');
+  const when = new Date('2026-12-23T10:00').toISOString();
+  await store.add(S, 'Sow beans');
+  await store.add(S, 'Draft a calendar');
+  await store.setState(S, 2, 'doing');
+  await store.add(S, 'Raised beds or pots?', { ask: true });
+  const { docket, change } = await store.answer(S, 3, 'Raised\n beds', { actor: 'me' });
+  const item = {
+    id: 3, text: 'Raised beds or pots?', state: 'open', owner: 'claude', ask: true, doneAt: null,
+    answer: 'Raised beds', answeredAt: when, answeredBy: 'me',
+  };
+  assert.equal(change.action, 'answer');
+  assert.deepEqual(docket.items.map((i) => i.id), [2, 3, 1]);
+  assert.deepEqual(docket.items[1], item);
+  assert.deepEqual(docket, await store.read(S));
+  assert.match(file(), new RegExp(`\\? \\^3\n  answer: Raised beds by:me at:${when}\n$`));
+  assert.match(store.formatDocket(docket), /^3 \[ \] Raised beds or pots\? @claude \?\n +answer: Raised beds$/m);
+  let [row] = await store.list();
+  assert.deepEqual([row.open, row.forMe, row.answered], [3, 0, 1]);
+
+  // It survives editing and reassigning, and new items go below it.
+  await store.edit(S, 3, 'Beds or pots?');
+  await store.give(S, 3, 'me');
+  assert.equal((await store.list())[0].forMe, 1);
+  await store.give(S, 3, 'claude');
+  await store.add(S, 'Buy soil');
+  assert.deepEqual((await store.read(S)).items.find((i) => i.id === 3), { ...item, text: 'Beds or pots?' });
+  assert.match(file(), /answer: .*\n- \[ \] Buy soil/);
+
+  await store.setState(S, 3, 'done');
+  [row] = await store.list();
+  assert.equal(row.answered, 0);
+});
+
+test('answering again replaces the answer; empty text gives the question back', async () => {
+  await store.add(S, 'Pots?', { ask: true });
+  await store.answer(S, 1, 'Yes', { actor: 'me' });
+  assert.equal((await store.answer(S, 1, 'Yes')).change.noop, true);
+  const [again] = (await store.answer(S, 1, 'No', { actor: 'the panel' })).docket.items;
+  assert.deepEqual([again.answer, again.answeredBy, again.owner], ['No', 'the-panel', 'claude']);
+  const [back] = (await store.answer(S, 1, ' ')).docket.items;
+  assert.deepEqual(back, { id: 1, text: 'Pots?', state: 'open', owner: 'me', ask: true, doneAt: null, ...NO_ANSWER });
+  assert.equal(file(), '- [ ] Pots? @me ? ^1\n');
+});
+
+test('only questions take an answer, of at most 120 characters', async () => {
+  await store.add(S, 'Sow beans');
+  await store.add(S, 'Pots?', { ask: true });
+  await refuses(store.answer(S, 1, 'Yes'), 'bad_input', /not a question/);
+  await refuses(store.answer(S, 9, 'Yes'), 'not_found');
+  await refuses(store.answer(S, 2, 'x'.repeat(121)), 'too_long', /limit is 120/);
+  await store.answer(S, 2, 'x'.repeat(120));
+});
+
+test('a question in history can be answered, and that undone', async () => {
+  await store.heartbeat(S);
+  await store.add(S, 'Pots?', { ask: true });
+  await store.end(S);
+  const before = await store.read(S);
+  assert.equal((await store.answer(S, 1, 'Yes')).docket.session.live, false);
+  assert.deepEqual((await store.undo(S)).docket, before);
+});
+
+test('an answer typed by hand is picked up and hands over the question', async () => {
+  at('2026-12-23T10:00');
+  write('- [ ] Pots? @me ? ^1\n  answer: Two big ones\n- [ ] New one?\nanswer: Sure\nodd line\n');
+  assert.deepEqual((({ forMe, answered }) => [forMe, answered])((await store.list())[0]), [0, 2]);
+  const { items, unparsed } = await store.read(S);
+  const answered = { state: 'open', owner: 'claude', ask: true, doneAt: null, answeredAt: new Date('2026-12-23T10:00').toISOString(), answeredBy: 'hand' };
+  assert.deepEqual(items, [
+    { id: 1, text: 'Pots?', answer: 'Two big ones', ...answered },
+    { id: 2, text: 'New one?', answer: 'Sure', ...answered },
+  ]);
+  assert.deepEqual(unparsed, [{ line: 5, text: 'odd line' }]);
+  at('2026-12-24T10:00');
+  assert.deepEqual((await store.read(S)).items, items);
+  assert.equal((await store.answer(S, 1, '')).docket.items[0].owner, 'me');
+});
+
+test('an answer under something that is not a question never moves to another one', async () => {
+  write('- [ ] Pots? @me ? ^1\n- [ ] Sow beans @claude ^2\n  answer: Yes\n');
+  assert.deepEqual((await store.read(S)).unparsed, [{ line: 3, text: '  answer: Yes' }]);
+  await store.add(S, 'Fence?', { ask: true });
+  await store.drop(S, 2);
+  const { items, unparsed } = await store.read(S);
+  assert.deepEqual(items.map((i) => [i.id, i.owner, i.answer]), [[1, 'me', null], [3, 'me', null]]);
+  assert.deepEqual(unparsed.map((u) => u.text), ['  answer: Yes']);
+});
+
+test('answer text that looks like its own marks survives', async () => {
+  await store.add(S, 'Who?', { ask: true });
+  for (const text of ['done by:me', 'x by:me at:2026-01-01T00:00:00Z', 'see ^4 @me ?', 'answer: yes']) {
+    await store.answer(S, 1, text, { actor: 'me' });
+    const [item] = (await store.read(S)).items;
+    assert.deepEqual([item.answer, item.answeredBy], [text, 'me']);
   }
 });
