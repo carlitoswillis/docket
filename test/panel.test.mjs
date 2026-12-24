@@ -294,6 +294,7 @@ test('only JSON posts from a private name are accepted, and only listed files ar
     request(`${base}${path}`, { headers }, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject).end();
   });
   assert.equal(await status('/', {}), 200);
+  assert.equal(await status('/live.js', {}), 200);
   assert.equal(await status('/', { host: 'docket.example.com' }), 403);
   assert.equal(await status('/', { 'tailscale-funnel-request': '?1' }), 403);
   assert.equal(await status('/../package.json', {}), 404);
@@ -303,4 +304,59 @@ test('only JSON posts from a private name are accepted, and only listed files ar
   for (const a of ['8.8.8.8', '100.128.0.1', '172.32.0.1', '2606:4700::1', '']) assert.ok(!isPrivatePeer(a), a);
   for (const h of ['localhost:7770', 'mymac', 'mymac.local:7770', 'mymac.example.ts.net', '192.168.1.4:7770', '[::1]:7770']) assert.ok(isPrivateHost(h), h);
   for (const h of ['evil.com', '8.8.8.8', '']) assert.ok(!isPrivateHost(h), h);
+});
+
+// Raw text of the event stream until it matches, or for a second.
+async function raw(url, pattern) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 1000);
+  let text = '';
+  try {
+    const res = await fetch(`${url}/api/events`, { signal: stop.signal });
+    for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) {
+      text += chunk;
+      if (pattern.test(text)) break;
+    }
+  } catch { /* out of time */ }
+  clearTimeout(timer);
+  stop.abort();
+  return text;
+}
+
+async function another(options) {
+  const extra = createPanel({ store, ...options });
+  const url = `http://127.0.0.1:${await extra.listen(0, '127.0.0.1')}`;
+  return { url, close: () => extra.close() };
+}
+
+test('the stream pings with an event the page can hear', async () => {
+  const quick = await another({ pingMs: 30 });
+  try {
+    assert.match(await raw(quick.url, /event: ping/), /event: ping\ndata:/);
+  } finally { await quick.close(); }
+});
+
+test('a restarted server does not repeat a version an open page may hold', async () => {
+  await past('trip', 'Trip to the coast', 'Book a room');
+  const version = async () => {
+    const one = await another();
+    try { return (await (await fetch(`${one.url}/api/board`)).json()).version; } finally { await one.close(); }
+  };
+  assert.notEqual(await version(), await version());
+});
+
+test('a change the watcher misses is found by the sweep, in history too', async () => {
+  await past('trip', 'Trip to the coast', 'Book a room');
+  let watched = false; // the first ask for the paths is the watcher's: send it elsewhere
+  const deaf = { ...store, paths: () => (watched ? store.paths() : (watched = true, { sessions: join(dir, 'nowhere') })) };
+  const quiet = await another({ store: deaf, sweepMs: 50 });
+  try {
+    const version = async () => (await (await fetch(`${quiet.url}/api/board`)).json()).version;
+    const stream = await fetch(`${quiet.url}/api/events`);
+    const before = await version();
+    await elsewhere("edit('trip', 1, 'Book two rooms', { actor: 'claude' })");
+    const end = Date.now() + 1000;
+    while (await version() === before) assert.ok(Date.now() < end, 'the sweep did not see it');
+    await stream.body.cancel();
+  } finally { await quiet.close(); }
 });

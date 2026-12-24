@@ -3,12 +3,13 @@
 // No writes happen here except through the store, always as actor "me".
 //
 //   GET  /api/board?view=all|me|claude&history=12&open=<id>,<id>   what the page shows
-//   GET  /api/events                                               "change" when that differs
+//   GET  /api/events                                               "change" when that differs,
+//                                                                  "ping" to show it is alive
 //   POST /api/{add,state,give,edit,answer,drop,goal,title,undo}           { session, ... }
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { createReadStream, watch } from 'node:fs';
+import { createReadStream, statSync, watch } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +18,8 @@ const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const ACTOR = 'me';
 const MAX_BODY = 8 * 1024;
 const DEBOUNCE_MS = 40;
-const SWEEP_MS = 15_000;
+const SWEEP_MS = 5000;
+const PING_MS = 10_000;
 const PAGE = 12;
 const UNDO_KEPT = 50;
 
@@ -26,6 +28,7 @@ const FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/panel.css': ['panel.css', 'text/css; charset=utf-8'],
   '/panel.js': ['panel.js', 'text/javascript; charset=utf-8'],
+  '/live.js': ['live.js', 'text/javascript; charset=utf-8'],
   '/icon.svg': ['icon.svg', 'image/svg+xml'],
   '/icon.png': ['icon.png', 'image/png'],
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'],
@@ -95,7 +98,7 @@ const matching = (summary, view) =>
 const visible = ({ session: { lastSeenAt, ...session }, ...docket }) => JSON.stringify([session, docket]);
 const contents = ({ session, goal, items }) => JSON.stringify([session.title, goal, items]);
 
-export function createPanel({ store, log = console }) {
+export function createPanel({ store, log = console, sweepMs = SWEEP_MS, pingMs = PING_MS }) {
   const as = { actor: ACTOR };
   const actions = {
     add: (b) => store.add(b.session, b.text, { owner: b.owner, ask: Boolean(b.ask), ...as }),
@@ -109,8 +112,8 @@ export function createPanel({ store, log = console }) {
   };
 
   const clients = new Set();
-  const seen = new Map(); // session id -> what was last drawn from it, and how often that changed
-  let dirty = new Set();  // names of files touched since the last look
+  const seen = new Map(); // session id -> its files' stamp, what was drawn from it, how often that changed
+  const boot = randomUUID(); // a restarted server never repeats a version an old page holds
   let version = '';
   let debounce;
   let watcher;
@@ -175,18 +178,28 @@ export function createPanel({ store, log = console }) {
 
   // --- live updates ------------------------------------------------------------------
 
+  // Whether a docket's files changed since the last look, watcher or no watcher.
+  const stampOf = (id) => ['md', 'json'].map((ext) => {
+    try {
+      const { ino, size, mtimeMs } = statSync(join(store.paths().sessions, `${id}.${ext}`));
+      return `${ino}:${size}:${mtimeMs}`;
+    } catch { return ''; }
+  }).join();
+
   async function look() {
-    const touched = [...dirty];
-    dirty = new Set();
     const all = await store.list();
     for (const { id, live } of all) {
-      if (!live && !touched.some((name) => name.includes(id))) continue;
-      const now = await store.read(id).then(visible, () => '');
+      const stamp = stampOf(id); // taken before the read, so nothing slips between
       const was = seen.get(id);
-      if (was?.now !== now) seen.set(id, { now, rev: (was?.rev ?? 0) + 1 });
+      if (!live && (!was || was.stamp === stamp)) {
+        if (!was) seen.set(id, { stamp, rev: 0 });
+        continue;
+      }
+      const now = await store.read(id).then(visible, () => '');
+      seen.set(id, { stamp, now, rev: (was?.rev ?? 0) + (was?.now === now ? 0 : 1) });
     }
     const parts = all.map(({ lastSeenAt, ...s }) => [s, seen.get(s.id)?.rev ?? 0]);
-    return createHash('sha1').update(JSON.stringify(parts)).digest('hex').slice(0, 12);
+    return createHash('sha1').update(JSON.stringify([boot, parts])).digest('hex').slice(0, 12);
   }
 
   // One look at a time; a touch during a look asks for another.
@@ -224,8 +237,8 @@ export function createPanel({ store, log = console }) {
     try {
       await mkdir(dir, { recursive: true });
       if (closed) return;
-      watcher = watch(dir, { recursive: true }, (_event, name) => {
-        if (name) dirty.add(name);
+      // The watcher makes it quick; the sweep below makes up for anything it misses.
+      watcher = watch(dir, { recursive: true }, () => {
         clearTimeout(debounce);
         debounce = setTimeout(publish, DEBOUNCE_MS);
       });
@@ -245,6 +258,7 @@ export function createPanel({ store, log = console }) {
     res.write(`retry: 1000\nevent: change\ndata: ${version}\n\n`);
     clients.add(res);
     req.on('close', () => clients.delete(res));
+    publish(); // nothing sweeps while no page is open, so catch up now
   }
 
   async function handle(req, res) {
@@ -290,8 +304,9 @@ export function createPanel({ store, log = console }) {
 
   // A conversation that dies quietly turns into history by the clock alone, with no
   // file touched, so an open page needs a look now and then.
-  const sweep = setInterval(() => { if (clients.size) publish(); }, SWEEP_MS);
-  const heartbeat = setInterval(() => { for (const res of clients) res.write(': \n\n'); }, 25_000);
+  const sweep = setInterval(() => { if (clients.size) publish(); }, sweepMs);
+  // An event, not a comment: the page must hear it to know the stream still works.
+  const ping = setInterval(() => { for (const res of clients) res.write('event: ping\ndata:\n\n'); }, pingMs);
 
   return {
     server,
@@ -307,7 +322,7 @@ export function createPanel({ store, log = console }) {
     async close() {
       closed = true;
       clearInterval(sweep);
-      clearInterval(heartbeat);
+      clearInterval(ping);
       clearTimeout(debounce);
       clearTimeout(rewatch);
       watcher?.close();

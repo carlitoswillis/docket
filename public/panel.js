@@ -1,3 +1,5 @@
+import { follow, retrying } from './live.js';
+
 const LIMIT = 60;
 const ANSWER_LIMIT = 120;
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -81,25 +83,27 @@ async function send(action, body = {}) {
 // dockets, its length of history. The server only says when to ask again.
 let lastFetch = 0;
 let shownFetch = 0;
-async function refresh() {
+const refresh = retrying(load);
+async function load() {
   const mine = ++lastFetch;
   const open = new Set([...opened, ...(filter === 'all' ? [] : [...worked].filter((id) => slips.has(id)))]);
   const query = new URLSearchParams({ view: filter, history: limit, open: [...open].join(',') });
   try {
-    const res = await fetch(`api/board?${query}`);
-    if (!res.ok) return;
+    const res = await fetch(`api/board?${query}`, { signal: AbortSignal.timeout(10_000) });
+    if (!res.ok) return false;
     const next = await res.json();
-    if (mine <= shownFetch) return; // a later answer is already up
+    if (mine <= shownFetch) return true; // a later answer is already up
     shownFetch = mine;
     board = next;
-  } catch { return; } // the event stream reports the lost connection
+  } catch { return mine <= shownFetch; } // false asks for another try
   // A docket you are writing in stays open when its conversation ends.
   const ended = board.past.filter((p) => !p.docket && slips.get(p.id)?.node.dataset.form === 'live' && slips.get(p.id).inUse());
   if (ended.length) {
     for (const p of ended) opened.add(p.id);
-    return refresh();
+    return load();
   }
   render();
+  return true;
 }
 
 // One change, then its undo toast. A refusal is shown in the store's own words.
@@ -683,26 +687,13 @@ $('#older').addEventListener('click', () => { limit = board.past.length + FIRST 
 
 // --- live updates -------------------------------------------------------------------
 
-let stream;
-let offlineTimer;
 const offline = $('#offline');
-function connect() {
-  stream?.close();
-  stream = new EventSource('api/events');
-  stream.addEventListener('change', (event) => {
-    clearTimeout(offlineTimer);
-    offline.textContent = '';
-    if (event.data !== board.version) refresh();
-  });
-  stream.addEventListener('error', () => {
-    clearTimeout(offlineTimer);
-    offlineTimer = setTimeout(() => { offline.textContent = 'Not connected, trying again'; }, 2000);
-    if (stream.readyState === EventSource.CLOSED) setTimeout(connect, 3000);
-  });
-}
-connect();
-// A phone drops the connection while asleep without always saying so.
-document.addEventListener('visibilitychange', () => { if (!document.hidden) connect(); });
+follow({
+  url: 'api/events',
+  refresh,
+  version: () => board.version,
+  status: (text) => { offline.textContent = text; },
+});
 
 // Keep sheets and the toast above the on-screen keyboard.
 const view = window.visualViewport;
