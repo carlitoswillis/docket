@@ -4,7 +4,13 @@ const phone = matchMedia('(max-width: 699px)');
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const touch = matchMedia('(pointer: coarse)');
 
-let docket = { topics: [], unparsed: [] };
+const DONE_SHOWN = 3;
+const DONE_MANY = 5; // up to this many are simply shown
+const FIRST = 12; // history rows on arrival, and how many more each time
+let board = { now: [], past: [], counts: {}, total: 0 };
+let limit = FIRST;
+const opened = new Set(); // history dockets unfolded by hand
+const worked = new Set(); // dockets and items changed under this filter: they stay put until it changes
 let filter = sessionStorage.getItem('filter') || (phone.matches ? 'me' : 'all');
 
 // --- marks ------------------------------------------------------------------
@@ -55,16 +61,50 @@ async function send(action, body = {}) {
   }
   const reply = await res.json().catch(() => ({ message: 'Docket could not do that.' }));
   if (!res.ok) throw new Error(reply.message);
-  docket = reply.docket;
+  shownFetch = lastFetch; // a board fetched before this change is out of date
+  worked.add(body.session);
+  const { docket } = reply;
+  board.now = board.now.map((d) => (d.session.id === docket.session.id ? docket : d));
+  for (const entry of board.past) {
+    if (entry.id !== docket.session.id) continue;
+    if (entry.docket) entry.docket = docket;
+    entry.title = docket.session.title;
+  }
   render();
-  return reply.change;
+  refresh();
+  return reply.undo;
+}
+
+// The board is always fetched whole for this page: its filter, its unfolded
+// dockets, its length of history. The server only says when to ask again.
+let lastFetch = 0;
+let shownFetch = 0;
+async function refresh() {
+  const mine = ++lastFetch;
+  const open = new Set([...opened, ...(filter === 'all' ? [] : [...worked].filter((id) => slips.has(id)))]);
+  const query = new URLSearchParams({ view: filter, history: limit, open: [...open].join(',') });
+  try {
+    const res = await fetch(`api/board?${query}`);
+    if (!res.ok) return;
+    const next = await res.json();
+    if (mine <= shownFetch) return; // a later answer is already up
+    shownFetch = mine;
+    board = next;
+  } catch { return; } // the event stream reports the lost connection
+  // A docket you are writing in stays open when its conversation ends.
+  const ended = board.past.filter((p) => !p.docket && slips.get(p.id)?.node.dataset.form === 'live' && slips.get(p.id).inUse());
+  if (ended.length) {
+    for (const p of ended) opened.add(p.id);
+    return refresh();
+  }
+  render();
 }
 
 // One change, then its undo toast. A refusal is shown in the store's own words.
 async function change(action, body, said) {
   try {
-    const done = await send(action, body);
-    if (done?.key) toast(said, done.key);
+    const undo = await send(action, body);
+    toast(said, undo && [{ session: body.session, key: undo }]);
     return true;
   } catch (err) {
     toast(err.message);
@@ -78,11 +118,11 @@ async function change(action, body, said) {
 const toastBox = $('#toast');
 const undoButton = $('button', toastBox);
 let toastTimer;
-let undoKey;
-function toast(text, key) {
+let undos;
+function toast(text, keys) {
   $('span', toastBox).textContent = text;
-  undoKey = key;
-  undoButton.hidden = !key;
+  undos = keys;
+  undoButton.hidden = !keys;
   toastBox.classList.add('up');
   startToastTimer();
 }
@@ -93,21 +133,33 @@ function startToastTimer() {
 for (const type of ['pointerenter', 'focusin']) toastBox.addEventListener(type, () => clearTimeout(toastTimer));
 for (const type of ['pointerleave', 'focusout']) toastBox.addEventListener(type, startToastTimer);
 undoButton.addEventListener('click', async () => {
-  const key = undoKey;
+  const steps = undos;
   undoButton.hidden = true;
   try {
-    await send('undo', { key });
+    for (const step of steps) await send('undo', step);
     toast('Undone');
   } catch (err) {
     toast(err.message);
   }
 });
 
-// --- the list -------------------------------------------------------------------
+// --- the dockets ----------------------------------------------------------------
 
-const list = $('#topics');
-const slips = new Map(); // topic name -> { node, ul, none, rows, ... }
+const slips = new Map(); // session id -> slip
+const itemKey = (session, id) => `${session} ${id}`;
 const shown = (item) => filter === 'all' || item.owner === filter;
+const nameOf = ({ title, cwd, id }) => title || cwd?.split('/').filter(Boolean).pop() || id.slice(0, 8);
+
+const DAY = 86_400_000;
+function dateOf({ endedAt, lastSeenAt, startedAt }) {
+  const at = new Date(endedAt || lastSeenAt || startedAt || NaN);
+  if (Number.isNaN(at.getTime())) return '';
+  const now = new Date();
+  const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / DAY);
+  if (days <= 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  return at.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(at.getFullYear() !== now.getFullYear() && { year: 'numeric' }) });
+}
 
 // After a tap, lines hold their place for a moment so the next tap lands where
 // it was aimed; then they glide to their new order.
@@ -120,71 +172,149 @@ function hold() {
 }
 
 function render(force = false) {
-  const names = new Set(docket.topics.map((t) => t.name));
-  for (const [name, slip] of slips) {
-    if (!names.has(name)) { slip.node.remove(); slips.delete(name); }
+  const here = new Set([...board.now.map((d) => d.session.id), ...board.past.map((p) => p.id)]);
+  for (const [id, slip] of slips) {
+    if (!here.has(id)) { slip.node.remove(); slips.delete(id); }
   }
-  docket.topics.forEach((topic, i) => {
-    let slip = slips.get(topic.name);
-    if (!slip) slips.set(topic.name, slip = makeSlip(topic.name));
-    fillSlip(slip, topic, force);
-    if (list.children[i] !== slip.node) list.insertBefore(slip.node, list.children[i] ?? null);
-  });
-  list.removeAttribute('aria-busy');
+  const lay = (root, id, i, fill) => {
+    let slip = slips.get(id);
+    if (!slip) slips.set(id, slip = makeSlip(id));
+    fill(slip);
+    if (root.children[i] !== slip.node) {
+      const focused = slip.node.contains(document.activeElement) ? document.activeElement : null;
+      root.insertBefore(slip.node, root.children[i] ?? null);
+      focused?.focus({ preventScroll: true });
+    }
+  };
+  board.now.forEach((d, i) => lay($('#now'), d.session.id, i, (slip) => fillSlip(slip, 'live', d.session, d, force)));
+  board.past.forEach((p, i) => lay($('#past'), p.id, i, (slip) => {
+    const form = p.docket && opened.has(p.id) ? 'open' : p.docket && filter !== 'all' ? 'part' : 'row';
+    fillSlip(slip, form, p, p.docket, force);
+  }));
 
-  const open = docket.topics.flatMap((t) => t.items).filter((i) => i.state !== 'done');
-  for (const node of document.querySelectorAll('[data-count]')) {
-    const who = node.dataset.count;
-    node.textContent = open.filter((i) => who === 'all' || i.owner === who).length;
-  }
-
-  const bad = docket.unparsed;
-  const box = $('#unparsed');
-  box.hidden = !bad.length;
-  $('summary', box).textContent = bad.length === 1 ? '1 line in docket.md could not be read' : `${bad.length} lines in docket.md could not be read`;
-  $('ul', box).replaceChildren(...bad.map((b) => el('li', '', `Line ${b.line}: ${b.text}`)));
+  $('main').removeAttribute('aria-busy');
+  $('#past').dataset.view = filter;
+  $('#now-none').hidden = board.now.length > 0;
+  $('#now-none').textContent = 'No conversation is open';
+  $('#history').hidden = !board.past.length && filter === 'all';
+  $('#past-none').hidden = board.past.length > 0;
+  $('#past-none').textContent = filter === 'me' ? 'Nothing left for you' : 'Nothing left with Claude';
+  $('#older').hidden = board.past.length >= board.total;
+  for (const node of document.querySelectorAll('[data-count]')) node.textContent = board.counts[node.dataset.count] ?? '';
 
   if (sheet.open) {
-    const item = findItem(sheetId);
+    const item = findItem(sheetSession, sheetId);
     if (item) fillSheet(item); else sheet.close();
   }
 }
 
-function makeSlip(name) {
+// One node for a docket in all its forms, so a draft or the focus survives a change of form:
+//   live  a slip under Now          open  a history slip, unfolded
+//   row   one line of history       part  that line with the items the filter asks for
+function makeSlip(id) {
   const node = el('section', 'slip');
-  const head = el('h2', '', name);
-  const goal = el('p', 'goal');
-  const ul = el('ul');
-  const none = el('p', 'none');
-  const form = el('form', 'add');
-  node.setAttribute('aria-label', name);
-  form.innerHTML = '<button type="button" class="box" data-toggle-owner></button>'
-    + '<input placeholder="Add" autocomplete="off" enterkeyhint="done"><output class="count"></output>';
-  node.append(head, goal, ul, none, form);
+  node.innerHTML = '<h3 class="line"><button type="button" aria-expanded="false"><i></i><span class="name"></span><span class="meta"><span class="when"></span><span class="tally"></span></span></button></h3>'
+    + '<div class="head"><button type="button" class="box fold" aria-expanded="true" aria-label="Fold away"></button><h3><button type="button" class="name" aria-haspopup="dialog"></button></h3></div>'
+    + '<p class="goal"></p><p class="when dated"></p><ul></ul><p class="none"></p><button type="button" class="more"></button>'
+    + '<form class="add"><button type="button" class="box" data-toggle-owner></button>'
+    + '<input placeholder="Add" autocomplete="off" enterkeyhint="done"><output class="count"></output></form>'
+    + '<details class="unparsed"><summary></summary><ul></ul></details>';
+  const line = $('.line button', node);
+  const fold = $('.fold', node);
+  const form = $('form', node);
   const input = $('input', form);
-  input.setAttribute('aria-label', `Add to ${name}`);
+  fold.append(svg('svg', { class: 'mark', viewBox: '0 0 20 20', 'aria-hidden': 'true' }, svg('path', { class: 'tick', d: 'M5 12.5l5-5 5 5' })));
+  line.addEventListener('click', async () => {
+    opened.add(id);
+    await refresh();
+    if (document.activeElement === document.body || document.activeElement === line) fold.focus({ preventScroll: true });
+  });
+  fold.addEventListener('click', () => {
+    opened.delete(id);
+    render();
+    line.focus({ preventScroll: true });
+    refresh();
+  });
+  $('.head .name', node).addEventListener('click', () => openDocketSheet(id, node));
   const composer = compose(form, input);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!tidy(input.value) || form.classList.contains('sending')) return;
     form.classList.add('sending');
     const item = composer.value();
-    const ok = await change('add', { topic: name, ...item }, item.owner === 'me' ? 'Added' : 'Added for Claude');
+    const ok = await change('add', { session: id, ...item }, item.owner === 'me' ? 'Added' : 'Added for Claude');
     form.classList.remove('sending');
     if (ok) composer.clear();
   });
-  return { node, goal, ul, none, composer, rows: new Map() };
+  const more = $('.more', node);
+  more.addEventListener('click', () => {
+    const last = slip.ul.children.length;
+    slip.allDone = true;
+    render();
+    slip.ul.children[last]?.querySelector('.words').focus({ preventScroll: true });
+  });
+  const inUse = () => Boolean(tidy(input.value)) || node.contains(document.activeElement)
+    || (sheet.open && sheetSession === id) || (docketSheet.open && docketSession === id);
+  const slip = { id, node, line, input, composer, inUse, more, allDone: false, ul: $('ul', node), none: $('.none', node), rows: new Map() };
+  return slip;
 }
 
-function fillSlip(slip, topic, force) {
-  slip.goal.textContent = topic.goal || '';
-  slip.goal.hidden = !topic.goal;
+function tally(node, { open, forMe, done }) {
+  const parts = [open && `${open} open`, forMe && `${forMe} for you`, done && `${done} done`].filter(Boolean);
+  node.replaceChildren(...parts.flatMap((text, i) => [i ? el('span', 'dot', '·') : '', text.endsWith('you') ? el('b', '', text) : text]));
+}
 
-  let items = topic.items.filter(shown);
+function fillSlip(slip, form, session, docket, force) {
+  const { node, line } = slip;
+  const name = nameOf(session);
+  const full = form === 'live' || form === 'open';
+  node.dataset.form = form;
+  node.setAttribute('aria-label', name);
+  $('.line', node).hidden = full;
+  $('.head', node).hidden = !full;
+  for (const part of ['.goal', '.dated', 'ul', '.none', '.more', '.add', '.unparsed']) $(part, node).hidden = !full;
+  $('.dated', node).hidden = form !== 'open';
+  $('.fold', node).hidden = form === 'live';
+  for (const place of node.querySelectorAll('.name')) place.textContent = name;
+  $('.head .name', node).title = 'Title and goal';
+  slip.input.setAttribute('aria-label', `Add to ${name}`);
+  if (form !== 'live') {
+    for (const place of node.querySelectorAll('.when')) place.textContent = dateOf(session);
+    line.classList.toggle('waiting', session.forMe > 0);
+    const at = form === 'row' && session.open ? (session.ask ? 'ask' : session.forMe ? 'me' : 'claude') : '';
+    if (line.dataset.mark !== at) {
+      line.dataset.mark = at;
+      line.firstChild.replaceChildren(...(at ? [mark({ owner: at === 'claude' ? at : 'me', ask: at === 'ask' })] : []));
+    }
+    $('.tally', node).hidden = form !== 'row';
+    tally($('.tally', node), session);
+  }
+  if (form === 'row') return;
+  slip.ul.hidden = false;
+  const goal = $('.goal', node);
+  goal.textContent = docket.goal || '';
+  goal.hidden = !full || !docket.goal;
+  const bad = docket.unparsed ?? [];
+  const box = $('.unparsed', node);
+  box.hidden = !full || !bad.length;
+  $('summary', box).textContent = bad.length === 1 ? '1 line could not be read' : `${bad.length} lines could not be read`;
+  $('ul', box).replaceChildren(...bad.map((b) => el('li', '', `Line ${b.line}: ${b.text}`)));
+  fillItems(slip, docket, full, force);
+}
+
+function fillItems(slip, docket, full, force) {
+  let items = docket.items.filter(shown);
+  // Finished lines pile up in a long conversation: the last few show, the rest on request.
+  const settled = items.filter((item) => item.state === 'done' && !worked.has(itemKey(slip.id, item.id)))
+    .sort((a, b) => String(b.doneAt).localeCompare(String(a.doneAt)) || b.id - a.id);
+  const spare = new Set(!full ? settled : slip.allDone || settled.length <= DONE_MANY ? [] : settled.slice(DONE_SHOWN));
+  items = items.filter((item) => !spare.has(item));
+  slip.more.hidden = !full || !spare.size;
+  slip.more.textContent = `${spare.size} more done`;
   const { rows, ul } = slip;
   if (Date.now() < holdUntil) {
     const at = new Map([...ul.children].map((row, i) => [row.dataset.id, i]));
-    items = items.map((item, i) => [item, at.get(item.id) ?? 100 + i]).sort((a, b) => a[1] - b[1]).map(([item]) => item);
+    items = items.map((item, i) => [item, at.get(String(item.id)) ?? 100 + i]).sort((a, b) => a[1] - b[1]).map(([item]) => item);
   }
 
   const before = new Map([...rows].map(([id, row]) => [id, row.getBoundingClientRect().top - ul.getBoundingClientRect().top]));
@@ -192,7 +322,7 @@ function fillSlip(slip, topic, force) {
   for (const [id, row] of rows) if (!keep.has(id)) { row.remove(); rows.delete(id); }
   items.forEach((item, i) => {
     let row = rows.get(item.id);
-    if (!row) rows.set(item.id, row = makeRow(item.id));
+    if (!row) rows.set(item.id, row = makeRow(slip.id, item.id));
     fillRow(row, item, force);
     if (ul.children[i] !== row) {
       const focused = row.contains(document.activeElement) ? document.activeElement : null;
@@ -207,11 +337,11 @@ function fillSlip(slip, topic, force) {
       if (Math.abs(moved) > 1) row.animate([{ transform: `translateY(${moved}px)` }, { transform: 'none' }], { duration: 220, easing: 'ease-out' });
     }
   }
-  slip.none.hidden = items.length > 0;
-  slip.none.textContent = { all: 'Nothing open', me: 'Nothing here is yours', claude: 'Nothing with Claude' }[filter];
+  slip.none.hidden = !full || items.length > 0;
+  slip.none.textContent = { all: 'Nothing yet', me: 'Nothing here is yours', claude: 'Nothing with Claude' }[filter];
 }
 
-function makeRow(id) {
+function makeRow(session, id) {
   const row = el('li', 'item');
   row.dataset.id = id;
   const box = el('button', 'box');
@@ -229,18 +359,18 @@ function makeRow(id) {
     held = false;
     if (event.button !== 0) return;
     from = [event.clientX, event.clientY];
-    timer = setTimeout(() => { held = true; row.classList.add('held'); openSheet(id, row); }, 450);
+    timer = setTimeout(() => { held = true; row.classList.add('held'); openSheet(session, id, row); }, 450);
   });
   row.addEventListener('pointermove', (event) => {
     if (from && Math.hypot(event.clientX - from[0], event.clientY - from[1]) > 10) release();
   });
   for (const type of ['pointerup', 'pointercancel', 'pointerleave']) row.addEventListener(type, release);
-  row.addEventListener('contextmenu', (event) => { event.preventDefault(); release(); openSheet(id, row); });
+  row.addEventListener('contextmenu', (event) => { event.preventDefault(); release(); openSheet(session, id, row); });
   row.addEventListener('click', (event) => {
     if (held) { held = false; event.preventDefault(); return; }
-    if (event.target.closest('.words')) return openSheet(id, row);
-    const item = findItem(id);
-    if (item) setState(item, item.state === 'done' ? 'open' : 'done');
+    if (event.target.closest('.words')) return openSheet(session, id, row);
+    const item = findItem(session, id);
+    if (item) setState(session, item, item.state === 'done' ? 'open' : 'done');
   });
   return row;
 }
@@ -263,14 +393,15 @@ function fillRow(row, item, force) {
   ].filter(Boolean).join(', '));
 }
 
-const findItem = (id) => docket.topics.flatMap((t) => t.items).find((i) => i.id === id);
-const topicOf = (id) => docket.topics.find((t) => t.items.some((i) => i.id === id));
+const docketOf = (session) => board.now.find((d) => d.session.id === session) ?? board.past.find((p) => p.id === session)?.docket;
+const findItem = (session, id) => docketOf(session)?.items.find((i) => i.id === id);
 
-function setState(item, state) {
+function setState(session, item, state) {
   hold();
-  const row = slips.get(topicOf(item.id).name)?.rows.get(item.id);
+  worked.add(itemKey(session, item.id));
+  const row = slips.get(session)?.rows.get(item.id);
   if (row) fillRow(row, { ...item, state }); // shown at once; the reply confirms or corrects it
-  return change('state', { id: item.id, state }, { open: 'Reopened', doing: 'In progress', done: 'Done' }[state]);
+  return change('state', { session, id: item.id, state }, { open: 'Reopened', doing: 'In progress', done: 'Done' }[state]);
 }
 
 // --- writing an item: the mark previews what you are about to add ----------------
@@ -315,14 +446,16 @@ function compose(root, input) {
 
 const sheet = $('#sheet');
 const sheetText = $('#sheet-text');
+let sheetSession;
 let sheetId;
 
-function openSheet(id, row) {
-  const item = findItem(id);
+function openSheet(session, id, row) {
+  const item = findItem(session, id);
   if (!item || sheet.open) return;
+  sheetSession = session;
   sheetId = id;
   sheetText.value = item.text;
-  $('#sheet-topic').textContent = topicOf(id).name;
+  $('#sheet-docket').textContent = nameOf(docketOf(session).session);
   $('.problem', sheet).textContent = '';
   fillSheet(item);
   sheet.showModal();
@@ -371,61 +504,78 @@ $('#sheet-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (tidy(sheetText.value) === sheetText.dataset.was) return sheet.close();
   try {
-    const done = await send('edit', { id: sheetId, text: sheetText.value });
+    const session = sheetSession;
+    const undo = await send('edit', { session, id: sheetId, text: sheetText.value });
     sheet.close();
-    if (done.key) toast('Reworded', done.key);
+    toast('Reworded', undo && [{ session, key: undo }]);
   } catch (err) {
     $('.problem', sheet).textContent = err.message; // the wording stays put to be shortened
   }
 });
 $('#sheet-state').addEventListener('click', (event) => {
   const state = event.target.closest('button')?.dataset.state;
-  const item = findItem(sheetId);
+  const item = findItem(sheetSession, sheetId);
   if (!state || !item) return;
   sheet.close();
-  if (state !== item.state) setState(item, state);
+  if (state !== item.state) setState(sheetSession, item, state);
 });
 $('#sheet-owner').addEventListener('click', (event) => {
   const owner = event.target.closest('button')?.dataset.owner;
-  const item = findItem(sheetId);
+  const item = findItem(sheetSession, sheetId);
   if (!owner || !item) return;
   sheet.close();
-  if (owner !== item.owner) change('give', { id: item.id, owner }, owner === 'me' ? 'Now yours' : 'Given to Claude');
+  if (owner !== item.owner) change('give', { session: sheetSession, id: item.id, owner }, owner === 'me' ? 'Now yours' : 'Given to Claude');
 });
 $('#sheet-drop').addEventListener('click', () => {
   sheet.close();
-  change('drop', { id: sheetId }, 'Dropped to the archive');
+  change('drop', { session: sheetSession, id: sheetId }, 'Dropped');
 });
 
-// --- new topic -------------------------------------------------------------------
+// --- title and goal ---------------------------------------------------------------
 
-const topicSheet = $('#topic-sheet');
-const topicName = $('#topic-name');
-const first = compose($('.compose', topicSheet), $('#topic-first'));
-$('#new-topic').addEventListener('click', (event) => {
-  $('.problem', topicSheet).textContent = '';
-  first.refresh();
-  topicSheet.showModal();
-  place(topicSheet, event.currentTarget);
-  topicName.focus();
+const docketSheet = $('#docket-sheet');
+const titleInput = $('#docket-title');
+const goalInput = $('#docket-goal');
+let docketSession;
+
+function openDocketSheet(id, node) {
+  const { session, goal } = docketOf(id);
+  docketSession = id;
+  titleInput.value = titleInput.dataset.was = session.title || '';
+  titleInput.placeholder = nameOf({ ...session, title: '' });
+  goalInput.value = goalInput.dataset.was = goal || '';
+  $('.problem', docketSheet).textContent = '';
+  docketSheet.showModal();
+  place(docketSheet, node);
+  if (touch.matches) $('[data-close]', docketSheet).focus();
+  else { titleInput.focus(); titleInput.select(); }
+}
+titleInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && touch.matches && !event.isComposing) { event.preventDefault(); goalInput.focus(); }
 });
-topicName.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && !tidy($('#topic-first').value)) { event.preventDefault(); $('#topic-first').focus(); }
-});
-$('#topic-form').addEventListener('submit', async (event) => {
+$('#docket-form').addEventListener('submit', async (event) => {
   event.preventDefault();
+  const session = docketSession;
+  const steps = [];
+  const title = tidy(titleInput.value);
+  const goal = tidy(goalInput.value);
+  const renamed = title && title !== titleInput.dataset.was; // left empty, the title stays
+  const aimed = goal !== goalInput.dataset.was;
   try {
-    const done = await send('add', { topic: topicName.value, ...first.value() });
-    topicSheet.close();
-    topicName.value = '';
-    first.clear();
-    toast('Topic added', done.key);
+    if (renamed) {
+      steps.unshift(await send('title', { session, title }));
+      titleInput.dataset.was = title;
+    }
+    if (aimed) steps.unshift(await send('goal', { session, text: goal }));
+    docketSheet.close();
+    const keys = steps.filter(Boolean).map((key) => ({ session, key }));
+    if (steps.length) toast(renamed && aimed ? 'Title and goal changed' : renamed ? 'Renamed' : 'Goal changed', keys.length ? keys : null);
   } catch (err) {
-    $('.problem', topicSheet).textContent = err.message;
+    $('.problem', docketSheet).textContent = err.message;
   }
 });
 
-for (const dialog of [sheet, topicSheet]) {
+for (const dialog of [sheet, docketSheet]) {
   let downOutside = false;
   const outside = (event) => {
     const box = dialog.getBoundingClientRect();
@@ -445,10 +595,12 @@ for (const radio of document.querySelectorAll('[name="filter"]')) {
   radio.addEventListener('change', () => {
     filter = radio.value;
     sessionStorage.setItem('filter', filter);
+    worked.clear();
     for (const slip of slips.values()) slip.composer.refresh();
-    render();
+    refresh();
   });
 }
+$('#older').addEventListener('click', () => { limit = board.past.length + FIRST * 2; refresh(); });
 
 // --- live updates -------------------------------------------------------------------
 
@@ -458,11 +610,10 @@ const offline = $('#offline');
 function connect() {
   stream?.close();
   stream = new EventSource('api/events');
-  stream.addEventListener('docket', (event) => {
+  stream.addEventListener('change', (event) => {
     clearTimeout(offlineTimer);
     offline.textContent = '';
-    docket = JSON.parse(event.data);
-    render();
+    if (event.data !== board.version) refresh();
   });
   stream.addEventListener('error', () => {
     clearTimeout(offlineTimer);

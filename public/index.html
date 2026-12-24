@@ -25,20 +25,24 @@
   </fieldset>
 </header>
 
-<main id="topics" aria-busy="true"></main>
+<main aria-busy="true">
+  <section aria-labelledby="now-title">
+    <h2 id="now-title">Now</h2>
+    <div id="now" class="slips"></div>
+    <p id="now-none" class="nothing" hidden></p>
+  </section>
+  <section id="history" aria-labelledby="past-title" hidden>
+    <h2 id="past-title">History</h2>
+    <div id="past" class="slips"></div>
+    <p id="past-none" class="nothing" hidden></p>
+    <button type="button" class="plain" id="older" hidden>Show older</button>
+  </section>
+</main>
+<p id="offline" role="status"></p>
 
-<footer class="foot">
-  <button type="button" class="plain" id="new-topic">New topic</button>
-  <span id="offline" role="status"></span>
-  <details id="unparsed" hidden>
-    <summary></summary>
-    <ul></ul>
-  </details>
-</footer>
-
-<dialog id="sheet" aria-labelledby="sheet-topic">
+<dialog id="sheet" aria-labelledby="sheet-docket">
   <form method="dialog" id="sheet-form">
-    <p id="sheet-topic" class="sheet-topic"></p>
+    <p id="sheet-docket" class="sheet-docket"></p>
     <div class="field">
       <textarea id="sheet-text" rows="2" aria-label="Wording" autocomplete="off" enterkeyhint="done"></textarea>
       <output class="count" for="sheet-text"></output>
@@ -61,19 +65,16 @@
   </form>
 </dialog>
 
-<dialog id="topic-sheet" aria-labelledby="topic-title">
-  <form method="dialog" id="topic-form">
-    <p id="topic-title" class="sheet-topic">New topic</p>
-    <div class="field"><input id="topic-name" aria-label="Topic name" placeholder="Name" autocomplete="off" enterkeyhint="next"></div>
-    <div class="field compose">
-      <button type="button" class="box" data-toggle-owner></button>
-      <input id="topic-first" aria-label="First item" placeholder="First item" autocomplete="off" enterkeyhint="done">
-      <output class="count" for="topic-first"></output>
-    </div>
+<dialog id="docket-sheet" aria-label="Title and goal">
+  <form method="dialog" id="docket-form">
+    <label class="line-label" for="docket-title">Title</label>
+    <div class="field"><input id="docket-title" autocomplete="off" enterkeyhint="next"></div>
+    <label class="line-label" for="docket-goal">Goal</label>
+    <div class="field"><input id="docket-goal" autocomplete="off" enterkeyhint="done" placeholder="None yet"></div>
     <p class="problem" role="alert"></p>
     <div class="ends">
       <button type="button" class="plain" data-close>Close</button>
-      <button type="submit" class="solid">Add topic</button>
+      <button type="submit" class="solid">Save</button>
     </div>
   </form>
 </dialog>
