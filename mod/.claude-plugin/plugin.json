@@ -1,0 +1,6 @@
+{
+  "name": "docket",
+  "version": "0.1.0",
+  "description": "This conversation's Docket in a small pane beside the chat",
+  "types": "./types/index.d.ts"
+}
