@@ -1,8 +1,9 @@
 # Docket
 
-One very short to-do list, shared by you and your Claude Code sessions. It shows what
-is open and whose move it is. The list is a Markdown file; a small CLI and a one-page
-web panel write to it.
+A very short to-do list for each Claude Code conversation, shared by you and Claude. It
+shows what is open and whose move it is. When the conversation ends, its docket becomes
+history, which you can still read and edit. Dockets are Markdown files; a small CLI and
+a one-page web panel write to them.
 
 ![The panel with invented topics](docs/screenshots/desktop-light.png)
 
@@ -20,51 +21,86 @@ ln -s "$PWD/bin/docket" ~/.local/bin/docket     # any folder on your PATH
 
 ## CLI
 
+Inside a conversation, `docket` works on that conversation's docket. Claude Code puts
+the conversation's id in `CLAUDE_CODE_SESSION_ID`, so there is nothing to set up.
+
 ```
-docket                                   everything open
-docket <topic>                           one topic, with recently finished items
-docket add <topic> "<text>" [--me|--claude] [--ask]
+docket                                   this conversation's docket
+docket add "<text>" [--me|--claude] [--ask]
 docket start|done|reopen <id>
 docket give <id> --me|--claude
 docket edit <id> "<text>"
-docket goal <topic> "<text>"
-docket drop <id>                         archive without doing
-docket undo                              reverse the last change, whoever made it
+docket goal "<text>"
+docket title "<text>"
+docket drop <id>
+docket undo                              reverse this docket's last change
+docket history                           past conversations, newest first
+docket show <conversation>               any docket, past or live
+```
+
+In a plain terminal, `docket` lists the live conversations and the most recent
+history. To change a docket from there, or another conversation's docket, name it with
+`--session`: its id, the start of its id, or its title.
+
+```
+docket done 3 --session Garden
 ```
 
 `--ask` marks a question that is waiting on you. `--json` prints JSON. `--as <name>`
 sets who the log says made the change; otherwise it is `me` in a terminal and `claude`
 elsewhere.
 
-Limits: 60 characters an item, 7 open items a topic, 7 topics.
+Limits: 60 characters an item, 7 open items a docket. Finished items stay.
 
-## The file
+## History
+
+A conversation is live while something reports it: any `docket` command run inside it,
+or `docket heartbeat` from a hook. It becomes history on `docket end`, or 90 seconds
+after the last report, so a crashed session ends up there too. Resuming the
+conversation brings its docket back.
+
+History is only a label. A past docket can be edited and undone like a live one, and
+doing so does not make it live again.
+
+`docket heartbeat [--title "<text>"]` and `docket end` print nothing. They take the
+conversation from the environment or from the JSON that Claude Code hooks send on
+stdin. A title given this way keeps following the conversation until you set your own.
+
+## The files
+
+```
+data/
+  sessions/<id>.md      the docket
+  sessions/<id>.json    folder, start, last seen, end
+  logs/<id>.jsonl       every change, one a line
+```
+
+A docket is plain Markdown:
 
 ```
 # Garden
 goal: Ready for planting by the first warm week
-- [ ] Raised beds or pots? @me ? ^g3
-- [~] Draft a planting calendar @claude ^g5
-- [x] Measure the plot @claude done:2026-03-14 ^g4
-
-# Kitchen
-- [ ] Find the brass wall anchors @claude ^k1
-
-# Trip
-goal: Three days, one bag each
-- [ ] Book the train @me ^t1
+- [ ] Raised beds or pots? @me ? ^1
+- [~] Draft a planting calendar @claude ^3
+- [x] Measure the plot @claude done:2026-03-14 ^2
 ```
 
-`[~]` is in progress. `^g3` is the item's id, `done:` the day it was finished. Hand
+`[~]` is in progress. `^1` is the item's id, `done:` the day it was finished. Hand
 edits are fine: leave both off a new line and the next read fills them in. A line
 Docket cannot parse stays where it is and is reported.
 
-Finished items move to `archive.md` after the end of the next day. Dropped items go
-there at once. Every change is a line in `log.jsonl`. Several sessions can write at
-once; each write takes a lock and replaces the file in one step.
+Several processes can write at once; each write takes that docket's lock and replaces
+the file in one step. Git ignores `data/`. Set `DOCKET_DIR` to use another folder.
 
-All three files live in `data/`, which git ignores. Set `DOCKET_DIR` to use another
-folder.
+### Coming from the one-list version
+
+`node scripts/migrate-topics.mjs` turns each topic in the old `docket.md` into a past
+docket with the topic's name, then moves the old files to `data/legacy/`. It is safe to
+run twice.
+
+## Claude Code pane
+
+*To be written.*
 
 ## Panel
 
