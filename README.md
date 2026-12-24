@@ -5,7 +5,7 @@ shows what is open and whose move it is. When the conversation ends, its docket 
 history, which you can still read and edit. Dockets are Markdown files; a small CLI and
 a one-page web panel write to them.
 
-![The panel with invented topics](docs/screenshots/desktop-light.png)
+![The panel with invented conversations](docs/screenshots/desktop-light.png)
 
 *All items shown here are invented.*
 
@@ -109,14 +109,19 @@ node server/index.mjs                    # http://localhost:7770
 pm2 start server/ecosystem.config.cjs    # or keep it running with pm2
 ```
 
-It updates as the file changes. A square is yours, a circle is Claude's, and `?` is a
-question for you. Tap a mark to finish an item, or its text for everything else.
+Now has a slip for each live conversation. History lists the past ones, newest first,
+a line each; tap one to open it in place and edit it like any other. The filter covers
+both, so Mine shows everything waiting on you, however old the conversation.
+
+A square is yours, a circle is Claude's, and `?` is a question for you. Tap a mark to
+finish an item, its text for everything else, or a title to change the title or goal.
+The page updates as the files change.
 
 <img src="docs/screenshots/phone-dark.png" width="300" alt="The panel on a phone, dark"> <img src="docs/screenshots/phone-sheet.png" width="300" alt="Editing one item on a phone">
 
 `DOCKET_PORT` changes the port (default 7770). The panel listens on all interfaces but
 answers only loopback, local network (LAN) and Tailscale tailnet clients. There is no
-login, so anyone on those networks can read and change the list. Set
+login, so anyone on those networks can read and change every docket. Set
 `DOCKET_HOST=127.0.0.1` to keep it to one machine, and do not put it behind a public
 proxy or tunnel.
 
