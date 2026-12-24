@@ -311,7 +311,12 @@ function fillSlip(slip, form, session, docket, force) {
 }
 
 function fillItems(slip, docket, full, force) {
-  let items = docket.items.filter((item) => matches(item) || worked.has(itemKey(slip.id, item.id)));
+  // A line you are writing under stays, even if it just stopped matching the filter.
+  const writing = (id) => {
+    const row = slip.rows.get(id);
+    return Boolean(row?.querySelector('.reply.dirty') || row?.querySelector('.reply')?.contains(document.activeElement));
+  };
+  let items = docket.items.filter((item) => matches(item) || worked.has(itemKey(slip.id, item.id)) || writing(item.id));
   // Finished lines pile up in a long conversation: the last few show, the rest on request.
   const settled = items.filter((item) => item.state === 'done' && !worked.has(itemKey(slip.id, item.id)))
     .sort((a, b) => String(b.doneAt).localeCompare(String(a.doneAt)) || b.id - a.id);
@@ -405,11 +410,11 @@ function fillRow(row, item, force) {
   ].filter(Boolean).join(', '));
 }
 
-// --- the line under a question: his answer, written and kept in the same field -------
+// --- the line under an item: an answer or a comment, written and kept in the same field ---
 
 function makeReply(session, id, words) {
   const form = el('form', 'reply');
-  form.innerHTML = '<textarea rows="1" placeholder="Answer" autocomplete="off" enterkeyhint="done"></textarea>'
+  form.innerHTML = '<textarea rows="1" autocomplete="off" enterkeyhint="done"></textarea>'
     + '<button type="submit"><span></span><output class="count"></output></button>';
   const input = $('textarea', form);
   input.addEventListener('input', () => refreshReply(form));
@@ -426,7 +431,9 @@ function makeReply(session, id, words) {
     form.classList.add('sending');
     hold();
     worked.add(itemKey(session, id));
-    const ok = await change('answer', { session, id, text }, text ? 'Answered' : 'Answer cleared');
+    const asked = findItem(session, id)?.ask;
+    const ok = await change('answer', { session, id, text },
+      asked ? (text ? 'Answered' : 'Answer cleared') : (text ? 'Comment saved' : 'Comment removed'));
     form.classList.remove('sending');
     if (!ok) return;
     const item = findItem(session, id);
@@ -442,9 +449,11 @@ function makeReply(session, id, words) {
 function fillReply(form, item) {
   const input = $('textarea', form);
   const now = item.answer ?? '';
-  form.hidden = !item.ask || (item.state === 'done' && !now);
+  form.hidden = item.state === 'done' && !now;
+  form.classList.toggle('note', !item.ask);
+  input.placeholder = item.ask ? 'Answer' : 'Comment';
   form.classList.toggle('given', Boolean(now));
-  input.setAttribute('aria-label', `Your answer: ${item.text}`);
+  input.setAttribute('aria-label', `Your ${item.ask ? 'answer' : 'comment'}: ${item.text}`);
   // Changed elsewhere: follow it, unless you are in the middle of writing.
   if (input.dataset.was === undefined || tidy(input.value) === input.dataset.was) input.value = now;
   input.dataset.was = now;

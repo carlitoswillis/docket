@@ -30,6 +30,7 @@ docket add "<text>" [--me|--claude] [--ask]
 docket start|done|reopen <id>
 docket give <id> --me|--claude
 docket answer <id> "<text>"              answer a question; "" takes it back
+docket comment <id> "<text>"             the same, for a comment on any other item
 docket edit <id> "<text>"
 docket goal "<text>"
 docket title "<text>"
@@ -48,11 +49,15 @@ docket done 3 --session Garden
 ```
 
 `--ask` marks a question that is waiting on you. Answering it makes it Claude's move: the
-item stays open, with your answer under it, until Claude has acted on it. `--json` prints JSON. `--as <name>`
+item stays open, with your answer under it, until Claude has acted on it.
+
+Every other item takes a comment, which changes neither its owner nor its state. An item has
+one answer or comment at a time: a new one replaces it, the log keeps the old, and `undo`
+brings it back. `--json` prints JSON. `--as <name>`
 sets who the log says made the change; otherwise it is `me` in a terminal and `claude`
 elsewhere.
 
-Limits: 60 characters an item, 120 an answer, 7 open items a docket. Finished items stay.
+Limits: 60 characters an item, 120 an answer or comment, 7 open items a docket. Finished items stay.
 
 ## History
 
@@ -92,6 +97,7 @@ once and in its final state, and nothing when there is no news:
 
 ```
 Docket: answer to 3 "Raised beds or pots?": pots
+Docket: comment on 1 "Measure the plot" by me: Use the long tape
 Docket: 5 added by me: "Order seeds"
 ```
 
@@ -120,11 +126,13 @@ goal: Ready for planting by the first warm week
   answer: Raised beds by:me at:2026-03-15T09:30:00.000Z
 - [~] Draft a planting calendar @claude ^3
 - [x] Measure the plot @claude done:2026-03-14 ^2
+  comment: Use the long tape by:me at:2026-03-15T09:31:00.000Z
 ```
 
 `[~]` is in progress. `^1` is the item's id, `done:` the day it was finished. Hand
 edits are fine: leave both off a new line and the next read fills them in. To answer a
-question by hand, type `answer: <text>` on the line under it. A line Docket cannot parse stays where it is and is reported.
+question by hand, type `answer: <text>` on the line under it, and to comment on any other
+item, `comment: <text>`. A line Docket cannot parse stays where it is and is reported.
 
 Several processes can write at once; each write takes that docket's lock and replaces
 the file in one step. Git ignores `data/`. Set `DOCKET_DIR` to use another folder.
@@ -159,8 +167,8 @@ claude --plugin-dir /path/to/docket/mod
 
 Enter or a click ticks an item, or answers a question that is still waiting. A new item is
 Claude's unless its text ends in `@me`. With the pane closed, one dim line under the prompt
-gives the count. `/docket add <text>`, `goal`, `done`, `start`, `reopen`, `drop` and `undo`
-work without opening it.
+gives the count. `/docket add <text>`, `goal`, `done`, `start`, `reopen`, `drop`, `comment <id> <text>`
+and `undo` work without opening it. `r` on an item writes its answer or comment.
 
 After a few seconds' pause, what you changed is sent to Claude as one message, which starts
 a turn if Claude is idle and waits for the running tool call if not. `/docket quiet` turns
@@ -183,6 +191,7 @@ both, so Mine shows everything waiting on you, however old the conversation.
 A square is yours, a circle is Claude's, and `?` is a question for you. Tap a mark to
 finish an item, its text for everything else, or a title to change the title or goal.
 Type under a question to answer it: the move becomes Claude's, and the mark a circle.
+Type under any other open item to leave a comment; nothing else about it changes.
 The page updates as the files change. It checks its connection, and fetches everything
 again when it reconnects or you come back to it, so a phone that slept shows what is true now.
 

@@ -232,15 +232,22 @@ test('a question can be answered, changed, cleared and undone, live or past', as
   assert.deepEqual((await board('view=claude')).past.map((p) => p.id), ['trip']);
 });
 
-test('an answer is refused when it is too long, or to something that is not a question', async () => {
+test('the answer route takes a comment on any item, live or past, and refuses a long one', async () => {
   await live('garden', 'Garden plan', 'Dig');
   const { id } = (await store.add('garden', 'Which day?', { ask: true, actor: 'claude' })).change.after;
   const long = await post('answer', { session: 'garden', id, text: 'x'.repeat(121) });
   assert.deepEqual([long.status, long.body.code], [422, 'too_long']);
   assert.match(long.body.message, /120/);
   assert.equal((await post('answer', { session: 'garden', id, text: 'x'.repeat(120) })).status, 200);
-  const plain = await post('answer', { session: 'garden', id: 1, text: 'Yes' });
-  assert.deepEqual([plain.status, plain.body.code], [400, 'bad_input']);
+  await past('trip', 'Trip to the coast', 'Book a room');
+  for (const session of ['garden', 'trip']) {
+    const said = await post('answer', { session, id: 1, text: 'By the sea' });
+    assert.equal(said.status, 200);
+    const item = (await store.read(session)).items.find((i) => i.id === 1);
+    assert.deepEqual([item.answer, item.owner, item.ask, item.state], ['By the sea', 'me', false, 'open']);
+    assert.equal((await post('undo', { session, key: said.body.undo })).status, 200);
+    assert.equal((await store.read(session)).items.find((i) => i.id === 1).answer, null);
+  }
   assert.equal((await post('answer', { session: 'garden', id: 99, text: 'Yes' })).status, 404);
 });
 
