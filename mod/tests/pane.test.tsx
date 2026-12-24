@@ -187,3 +187,16 @@ test('a prompt a plugin sent is not the first prompt, whatever it says', async (
   await submitted($, 'Plan the garden')
   expect(titles(calls)).toEqual(['heartbeat --title Plan the garden'])
 })
+
+test('a comment shows under its item', async ($, on) => {
+  await world($, on, [item(1, 'Measure the plot', { answer: 'Long tape' })])
+  const ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: /Long tape/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('/docket comment writes a comment', async ($, on) => {
+  const { calls } = await world($, on, [item(1, 'Measure the plot')])
+  await $.command.run({ command: 'docket', args: 'comment 1 Use the long tape' } as any)
+  expect(calls).toContain('--as me comment 1 -- Use the long tape')
+})

@@ -8,6 +8,7 @@ docket add "<text>" [--me|--claude] [--ask]
 docket start|done|reopen <id>
 docket give <id> --me|--claude
 docket answer <id> "<text>"         answer a question; "" takes it back
+docket comment <id> "<text>"        the same, for a comment on any other item
 docket edit <id> "<text>"
 docket goal "<text>"                "" clears it
 docket title "<text>"
@@ -61,6 +62,7 @@ const WRITES = {
     },
   },
   answer: { args: ['id', '"text"'], run: (s, [id, text], o) => store.answer(s, id, text, o) },
+  comment: { args: ['id', '"text"'], run: (s, [id, text], o) => store.answer(s, id, text, o) },
   edit: { args: ['id', '"text"'], run: (s, [id, text], o) => store.edit(s, id, text, o) },
   goal: { args: ['"text"'], run: (s, [text], o) => store.setGoal(s, text, o) },
   title: { args: ['"text"'], run: (s, [text], o) => store.setTitle(s, text, o) },

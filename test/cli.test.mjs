@@ -59,7 +59,9 @@ test('answer shows under the question, counts in the overview and can be taken b
   assert.match((await run('answer', '1', '')).out, /1 \[ \] Pots\? @me \?\n2/);
   assert.match((await run('undo')).out, /^undid answer 1 by claude\n[^]*answer: Two big ones/);
   await run('add', 'Sow beans');
-  assert.equal((await run('answer', '3', 'Yes')).code, 1);
+  assert.match((await run('comment', '3', 'Long row', '--as', 'me')).out, /3 \[ \] Sow beans @claude\n +comment: Long row/);
+  assert.match((await run('answer', '3', '')).out, /3 \[ \] Sow beans @claude\n(?! +comment)/);
+  assert.match((await plain('help')).out, /docket comment <id>/);
 });
 
 test('the conversation comes from the environment, and any call marks it live', async () => {

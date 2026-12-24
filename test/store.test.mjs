@@ -395,10 +395,10 @@ test('answering again replaces the answer; empty text gives the question back', 
   assert.equal(file(), '- [ ] Pots? @me ? ^1\n');
 });
 
-test('only questions take an answer, of at most 120 characters', async () => {
+test('an answer or a comment is at most 120 characters', async () => {
   await store.add(S, 'Sow beans');
   await store.add(S, 'Pots?', { ask: true });
-  await refuses(store.answer(S, 1, 'Yes'), 'bad_input', /not a question/);
+  await refuses(store.answer(S, 1, 'x'.repeat(121)), 'too_long', /limit is 120/);
   await refuses(store.answer(S, 9, 'Yes'), 'not_found');
   await refuses(store.answer(S, 2, 'x'.repeat(121)), 'too_long', /limit is 120/);
   await store.answer(S, 2, 'x'.repeat(120));
@@ -576,4 +576,48 @@ test('inbox: an answer typed by hand, a long list, and an unknown conversation',
   assert.equal(lines.length, 11);
   assert.equal(lines[0], 'Docket: 2 added by me: "Item 2" (done)');
   assert.equal(lines[10], 'Docket: and 3 more; run docket');
+});
+
+test('any item takes a comment, which leaves owner and state alone', async () => {
+  at('2026-12-23T10:00');
+  const when = new Date('2026-12-23T10:00').toISOString();
+  await store.add(S, 'Sow beans', { actor: 'claude' });
+  await store.setState(S, 1, 'doing', { actor: 'claude' });
+  const [item] = (await store.answer(S, 1, 'Use the\n long row', { actor: 'me' })).docket.items;
+  assert.deepEqual([item.answer, item.answeredBy, item.owner, item.state, item.ask], ['Use the long row', 'me', 'claude', 'doing', false]);
+  assert.match(file(), new RegExp(`\\^1\n  comment: Use the long row by:me at:${when}\n$`));
+  assert.match(store.formatDocket(await store.read(S)), /\n +comment: Use the long row$/);
+  assert.equal((await store.list())[0].answered, 0, 'a comment is not an answer');
+  assert.equal((await store.answer(S, 1, 'Use the long row')).change.noop, true);
+  await store.answer(S, 1, 'Short row', { actor: 'me' });
+  assert.equal((await store.undo(S)).docket.items[0].answer, 'Use the long row');
+  const [gone] = (await store.answer(S, 1, '', { actor: 'me' })).docket.items;
+  assert.deepEqual([gone.answer, gone.owner], [null, 'claude']);
+});
+
+test('a comment typed by hand is picked up and reported, without changing the owner', async () => {
+  await store.add(S, 'Sow beans', { actor: 'claude' });
+  await store.inbox(S);
+  write(`${file()}  comment: In the long row\n`);
+  const [item] = (await store.read(S)).items;
+  assert.deepEqual([item.answer, item.answeredBy, item.owner], ['In the long row', 'hand', 'claude']);
+  assert.deepEqual(await store.inbox(S), ['Docket: comment on 1 "Sow beans" by hand: In the long row']);
+});
+
+test('inbox: comments follow answers, and say which item', async () => {
+  await store.add(S, 'Sow beans', { actor: 'claude' });
+  await store.add(S, 'Pots?', { ask: true, actor: 'claude' });
+  await store.inbox(S);
+  await store.answer(S, 1, 'In the long row', { actor: 'me' });
+  await store.answer(S, 2, 'Yes', { actor: 'me' });
+  assert.deepEqual(await store.inbox(S), [
+    'Docket: answer to 2 "Pots?": Yes',
+    'Docket: comment on 1 "Sow beans" by me: In the long row',
+  ]);
+  await store.answer(S, 1, '', { actor: 'me' });
+  await store.give(S, 1, 'me', { actor: 'me' });
+  assert.deepEqual(await store.inbox(S), ['Docket: 1 "Sow beans" by me: comment taken back, now @me']);
+  await store.add(S, 'Fence', { actor: 'me' });
+  await store.answer(S, 3, 'Oak', { actor: 'me' });
+  assert.deepEqual(await store.inbox(S), ['Docket: 3 added by me: "Fence", comment: Oak']);
 });

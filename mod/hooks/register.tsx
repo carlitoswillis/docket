@@ -29,11 +29,12 @@ const FIELD_HINTS = {
   add: ['enter add', 'esc back', '@me at the end if it is yours'],
   edit: ['enter save', 'esc back'],
   answer: ['enter answer', 'esc back'],
+  comment: ['enter comment', 'esc back'],
 } as const
-const SUBMIT = { add: 'add', edit: 'save', answer: 'answer' } as const
-const PLACEHOLDER = { add: 'New item', edit: '', answer: 'Your answer' } as const
+const SUBMIT = { add: 'add', edit: 'save', answer: 'answer', comment: 'comment' } as const
+const PLACEHOLDER = { add: 'New item', edit: '', answer: 'Your answer', comment: 'Your comment' } as const
 const KEYS = ['up', 'down', 'j', 'k', 'space', 's', 'g', 'e', 'r', 'a', 'd', 'u', 'escape']
-const USAGE = 'Usage: /docket, /docket add <text>, /docket goal <text>, /docket done|start|reopen|drop <id>, /docket undo, /docket quiet'
+const USAGE = 'Usage: /docket, /docket add <text>, /docket goal <text>, /docket done|start|reopen|drop <id>, /docket comment|answer <id> <text>, /docket undo, /docket quiet'
 
 const quietKey = (id: string) => `quiet:${id}`
 const rowKey = (id: string) => `item:${id}`
@@ -61,7 +62,7 @@ const hintsFor = (items: readonly Item[], key: string | null): readonly string[]
   if (!item) return ['enter done', ...HINTS]
   if (isWaiting(item)) return ['enter answer', 'space done', ...HINTS]
   const first = item.state === 'done' ? 'enter reopen' : 'enter done'
-  return [first, ...(item.ask ? ['r answer'] : []), ...HINTS]
+  return [first, item.ask ? 'r answer' : 'r comment', ...HINTS]
 }
 
 // How the pane's own message to Claude begins. It is never a title. Must match
@@ -71,7 +72,7 @@ const isUpdate = (text: string) => text.trimStart().startsWith(UPDATE)
 
 export const message = (lines: string) =>
   `${UPDATE}\n${lines}\n` +
-  '(Act on answers and on new items that are yours. A tick or a rewording is only for you to know. ' +
+  '(Act on answers, on comments and on new items that are yours. A tick or a rewording is only for you to know. ' +
   'Keep any reply to a line.)'
 
 /** "Book the venue @me" says whose it is; without it the store decides. */
@@ -280,8 +281,9 @@ const toggle = async ($: EngineInterface, item: Item): Promise<void> => {
 const act = ($: EngineInterface, item: Item): Promise<void> =>
   isWaiting(item) ? answerField($, item) : toggle($, item)
 
+/** A question's answer, or a comment on anything else: the command is the same. */
 const answerField = ($: EngineInterface, item: Item): Promise<void> =>
-  setField($, { kind: 'answer', id: item.id, n: ++fieldCount, text: item.answer ?? '' })
+  setField($, { kind: item.ask ? 'answer' : 'comment', id: item.id, n: ++fieldCount, text: item.answer ?? '' })
 
 async function press($: EngineInterface, key: string) {
   if (key === 'a') return setField($, addField())
@@ -303,14 +305,15 @@ async function press($: EngineInterface, key: string) {
   if (key === 's') await change($, [item.state === 'doing' ? 'reopen' : 'start', item.id])
   if (key === 'g') await change($, ['give', item.id, item.owner === 'me' ? '--claude' : '--me'])
   if (key === 'e') await setField($, { kind: 'edit', id: item.id, n: ++fieldCount, text: item.text })
-  if (key === 'r' && item.ask) await answerField($, item)
+  if (key === 'r') await answerField($, item)
   if (key === 'd') await leave($, 'drop', item)
 }
 
 async function submit($: EngineInterface, from: Field, value: string) {
   const text = value.trim()
-  // Emptying an answer that was there takes it back; any other empty field just closes.
-  if (!text && !(from.kind === 'answer' && from.text)) return closeField($)
+  // Emptying an answer or comment that was there takes it back; any other empty field just closes.
+  const isReply = from.kind === 'answer' || from.kind === 'comment'
+  if (!text && !(isReply && from.text)) return closeField($)
   const ran = await change($, from.kind === 'add' ? addArgs(text) : [from.kind, from.id, '--', text])
   // Refused: the words stay in the field, to be shortened. Added: the field stays
   // open and empty, since the next item is often already in mind.
@@ -403,6 +406,7 @@ export const register: Register = on => {
       : verb === 'goal' && text ? ['goal', '--', text]
       : verb === 'undo' && !text ? ['undo']
       : /^(done|start|reopen|drop)$/.test(verb) && rest.length === 1 ? [verb, rest[0]!]
+      : /^(comment|answer)$/.test(verb) && rest.length > 1 ? [verb, rest[0]!, '--', text.slice(rest[0]!.length).trim()]
       : null
     if (!args) return { text: USAGE, isTextDisplayOnly: true }
     const ran = await change($, args)
@@ -499,7 +503,7 @@ export const register: Register = on => {
           {items.map(item =>
             open?.kind === 'edit' && open.id === item.id ? (
               editor(open)
-            ) : open?.kind === 'answer' && open.id === item.id ? (
+            ) : (open?.kind === 'answer' || open?.kind === 'comment') && open.id === item.id ? (
               <Box flexDirection="column">
                 {row(item)}
                 {editor(open)}

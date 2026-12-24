@@ -10,7 +10,7 @@ export type Item = {
 export type Docket = { title: string | null; goal: string | null; items: Item[] }
 
 /** The one text field the pane can show: `n` tells one from the next, `text` is what it starts with. */
-export type Field = { n: number; text: string } & ({ kind: 'add' } | { kind: 'edit' | 'answer'; id: string })
+export type Field = { n: number; text: string } & ({ kind: 'add' } | { kind: 'edit' | 'answer' | 'comment'; id: string })
 
 export type View = {
   session: string | null
