@@ -1,0 +1,9 @@
+# The list itself, its log and archive are private.
+data/
+node_modules/
+logs/
+*.log
+.pm2/
+*.pid
+.env*
+.DS_Store
