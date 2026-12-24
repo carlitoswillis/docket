@@ -56,24 +56,58 @@ Limits: 60 characters an item, 120 an answer, 7 open items a docket. Finished it
 
 ## History
 
-A conversation is live while something reports it: any `docket` command run inside it,
-or `docket heartbeat` from a hook. It becomes history on `docket end`, or 90 seconds
-after the last report, so a crashed session ends up there too. Resuming the
-conversation brings its docket back.
+A conversation is live from the moment something reports it, a hook or any `docket`
+command run inside it, for as long as its Claude Code process runs. It becomes history
+on `docket end`, or when that process is gone, so a crashed session ends up there too.
+Where the process is not known, it is live for 90 seconds after the last report.
+Resuming the conversation brings its docket back.
 
 History is only a label. A past docket can be edited and undone like a live one, and
 doing so does not make it live again.
 
-`docket heartbeat [--title "<text>"]` and `docket end` print nothing. They take the
-conversation from the environment or from the JSON that Claude Code hooks send on
-stdin. A title given this way keeps following the conversation until you set your own.
+## Hooks
+
+With these in `~/.claude/settings.json`, every conversation is live from start to end,
+and Claude hears about your changes with your next prompt:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      { "matcher": "startup|resume|clear|fork",
+        "hooks": [{ "type": "command", "command": "/path/to/docket/bin/docket", "args": ["heartbeat"], "async": true }] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "/path/to/docket/bin/docket", "args": ["inbox"], "timeout": 5 }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "/path/to/docket/bin/docket", "args": ["end"] }] }
+    ]
+  }
+}
+```
+
+`docket inbox` prints what others changed on this docket since the last time, each item
+once and in its final state, and nothing when there is no news:
+
+```
+Docket: answer to 3 "Raised beds or pots?": pots
+Docket: 5 added by me: "Order seeds"
+```
+
+The other two print nothing. All three take the conversation from the JSON that hooks
+get on stdin, or from the environment, and give up after a second rather than hold up
+the conversation. They need `node` on the `PATH` that Claude Code was started with.
+
+`docket heartbeat --title "<text>"` also names the docket. That name keeps following the
+conversation until you set your own.
 
 ## The files
 
 ```
 data/
   sessions/<id>.md      the docket
-  sessions/<id>.json    folder, start, last seen, end
+  sessions/<id>.json    folder, start, last seen, end, process
   logs/<id>.jsonl       every change, one a line
 ```
 

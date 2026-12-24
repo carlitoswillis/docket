@@ -13,6 +13,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   store.setClock();
+  store.setProcessCheck();
   delete process.env.DOCKET_DIR;
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -433,4 +434,134 @@ test('answer text that looks like its own marks survives', async () => {
     const [item] = (await store.read(S)).items;
     assert.deepEqual([item.answer, item.answeredBy], [text, 'me']);
   }
+});
+
+// Processes for the liveness tests: pid to start time.
+const processes = (map) => store.setProcessCheck(async (pids) => new Map(pids.filter((p) => p in map).map((p) => [p, map[p]])));
+const T1 = '2026-12-23T09:00:00.000Z';
+const T2 = '2026-12-23T18:00:00.000Z';
+const isLive = async (id = S) => {
+  const { live } = (await store.read(id)).session;
+  assert.equal((await store.list()).find((s) => s.id === id).live, live);
+  return live;
+};
+
+test('with a process: live while that runs, however long idle, and not after', async () => {
+  processes({ 7: T1 });
+  at('2026-12-23T10:00');
+  await store.heartbeat(S, { process: { pid: 7, startedAt: T1 } });
+  at('2026-12-25T10:00');
+  assert.equal(await isLive(), true);
+  processes({});
+  assert.equal(await isLive(), false);
+  processes({ 7: T2 }); // the number went to another process
+  assert.equal(await isLive(), false);
+  processes({ 7: null }); // runs, but its start is unknown
+  assert.equal(await isLive(), true);
+});
+
+test('with a process: ended at once, and live again when resumed in a new one', async () => {
+  processes({ 7: T1, 8: T2 });
+  await store.heartbeat(S, { process: { pid: 7, startedAt: T1 } });
+  await store.end(S);
+  assert.equal(await isLive(), false);
+  await store.heartbeat(S, { process: { pid: 8, startedAt: T2 } });
+  processes({ 8: T2 });
+  assert.equal(await isLive(), true);
+});
+
+test('a heartbeat that knows no process keeps a running one and drops a dead one', async () => {
+  processes({ 7: T1 });
+  at('2026-12-23T10:00');
+  await store.heartbeat(S, { process: { pid: 7, startedAt: T1 } });
+  await store.heartbeat(S);
+  at('2026-12-23T11:00');
+  assert.equal(await isLive(), true);
+  processes({});
+  await store.heartbeat(S);
+  assert.equal(await isLive(), true);
+  at('2026-12-23T11:02');
+  assert.equal(await isLive(), false);
+});
+
+test('a process that moves on to another conversation leaves the first one ended', async () => {
+  processes({ 7: T1, 8: T2 });
+  const owner = { pid: 7, startedAt: T1 };
+  await store.heartbeat('a', { process: owner });
+  await store.heartbeat('other', { process: { pid: 8, startedAt: T2 } });
+  await store.heartbeat('b', { process: owner });
+  assert.deepEqual([await isLive('a'), await isLive('b'), await isLive('other')], [false, true, true]);
+  await store.heartbeat('a', { process: owner }); // and back
+  assert.deepEqual([await isLive('a'), await isLive('b')], [true, false]);
+});
+
+test('end from one process leaves a conversation open in another one live', async () => {
+  processes({ 7: T1, 8: T2 });
+  await store.heartbeat(S, { process: { pid: 8, startedAt: T2 } });
+  await store.end(S, { process: { pid: 7, startedAt: T1 } });
+  assert.equal(await isLive(), true);
+  await store.end(S, { process: { pid: 8, startedAt: T2 } });
+  assert.equal(await isLive(), false);
+});
+
+const me = { actor: 'me' };
+const claude = { actor: 'claude' };
+
+test('inbox: others\' changes once, each item in its final state', async () => {
+  for (const text of ['One', 'Two', 'Three', 'Four']) await store.add(S, text, claude);
+  await store.add(S, 'Pots?', { ask: true, ...claude });
+  assert.deepEqual(await store.inbox(S), []);
+
+  await store.edit(S, 1, 'Uno', me);
+  await store.edit(S, 1, 'Ein', me);
+  await store.setState(S, 1, 'done', me);
+  await store.give(S, 2, 'me', me);
+  await store.drop(S, 3, me);
+  await store.setGoal(S, 'Plant by spring', me);
+  await store.setTitle(S, 'Garden', me);
+  await store.add(S, 'Fence?', { ask: true, ...me });
+  await store.answer(S, 5, 'Yes', me);
+  await store.answer(S, 5, 'No', me);
+  assert.deepEqual(await store.inbox(S), [
+    'Docket: answer to 5 "Pots?": No',
+    'Docket: 1 "Ein" by me: reworded from "One", done',
+    'Docket: 2 "Two" by me: now @me',
+    'Docket: 3 dropped by me: "Three"',
+    'Docket: goal set by me: "Plant by spring"',
+    'Docket: title set by me: "Garden"',
+    'Docket: 6 added by me: "Fence?" (question for @me)',
+  ]);
+  assert.deepEqual(await store.inbox(S), []);
+});
+
+test('inbox: what cancels out or Claude did itself is left out', async () => {
+  await store.add(S, 'One', claude);
+  await store.inbox(S);
+  await store.setState(S, 1, 'done', me);
+  await store.undo(S, me);
+  await store.add(S, 'Gone again', me);
+  await store.undo(S, me);
+  await store.edit(S, 1, 'Mine', claude);
+  await store.setGoal(S, 'Goal', claude);
+  assert.deepEqual(await store.inbox(S), []);
+  // Only his part of a shared item is reported.
+  await store.give(S, 1, 'me', me);
+  await store.setState(S, 1, 'doing', claude);
+  assert.deepEqual(await store.inbox(S), ['Docket: 1 "Mine" by me: now @me']);
+});
+
+test('inbox: an answer typed by hand, a long list, and an unknown conversation', async () => {
+  assert.deepEqual(await store.inbox(S), []);
+  assert.deepEqual(fs.readdirSync(dir), []);
+  await store.add(S, 'Pots?', { ask: true, ...claude });
+  write(`${file()}  answer: Two big ones\n`);
+  assert.deepEqual(await store.inbox(S), ['Docket: answer to 1 "Pots?": Two big ones']);
+  for (let i = 2; i <= 14; i++) {
+    await store.add(S, `Item ${i}`, me);
+    await store.setState(S, i, 'done', me);
+  }
+  const lines = await store.inbox(S);
+  assert.equal(lines.length, 11);
+  assert.equal(lines[0], 'Docket: 2 added by me: "Item 2" (done)');
+  assert.equal(lines[10], 'Docket: and 3 more; run docket');
 });

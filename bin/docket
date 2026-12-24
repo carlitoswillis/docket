@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import * as store from '../lib/store.mjs';
+import { claudeProcess } from '../lib/process.mjs';
 
 const HELP = `docket                              this conversation's docket
 docket add "<text>" [--me|--claude] [--ask]
@@ -15,6 +16,7 @@ docket undo                         reverse this docket's last change
 docket history                      past conversations
 docket show <conversation>          any docket, past or live
 docket heartbeat [--title "<t>"]    for hooks: this conversation is alive
+docket inbox                        for hooks: what others changed since last time
 docket end                          for hooks: it is over
 Options: --session <id, start of an id, or title>, --json, --as <name>
 Outside a conversation, docket alone lists the live and recent ones.`;
@@ -66,7 +68,7 @@ const WRITES = {
   undo: { args: [], run: (s, _, o) => store.undo(s, o) },
 };
 const READS = { history: { args: [] }, show: { args: ['conversation'] } };
-const HOOKS = { heartbeat: { args: [], flags: ['title'] }, end: { args: [] } };
+const HOOKS = { heartbeat: { args: [], flags: ['title'] }, inbox: { args: [] }, end: { args: [] } };
 const COMMANDS = { ...WRITES, ...READS, ...HOOKS };
 
 // --- which conversation -----------------------------------------------------
@@ -168,14 +170,26 @@ function hookInput() {
   });
 }
 
-// Silent whatever happens: a hook must never get in the conversation's way.
+// Never an error, and never slow: a hook must not get in the conversation's way.
+// Only inbox prints, and only when there is news, because Claude reads it.
+const HOOK_MS = 1000;
+
 async function runHook(name, flags) {
+  // Writes are synchronous, so this cannot cut one in half.
+  setTimeout(() => process.exit(0), HOOK_MS).unref();
   try {
     const input = await hookInput();
     const session = flags.session ?? input.session_id ?? store.sessionId();
     if (!session) return;
-    if (name === 'end') await store.end(session);
-    else await store.heartbeat(session, { cwd: input.cwd ?? process.cwd(), title: flags.title });
+    const owner = await claudeProcess(session);
+    if (name === 'end') return await store.end(session, { process: owner });
+    await store.heartbeat(session, {
+      cwd: input.cwd ?? process.cwd(), title: flags.title ?? input.session_title, process: owner,
+    });
+    if (name === 'inbox') {
+      const lines = await store.inbox(session);
+      if (lines.length) console.log(lines.join('\n'));
+    }
   } catch { /* silent */ }
 }
 
@@ -202,7 +216,7 @@ async function main() {
   // Only the conversation this runs in is alive because of it. One named with
   // --session may be history, and working on it does not bring it back.
   const here = store.sessionId();
-  if (here) await store.heartbeat(here, { cwd: process.cwd() }).catch(() => {});
+  if (here) await store.heartbeat(here, { cwd: process.cwd(), process: await claudeProcess(here) }).catch(() => {});
 
   if (name === 'history') {
     const all = await store.list();

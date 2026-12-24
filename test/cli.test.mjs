@@ -14,9 +14,11 @@ beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-test-'));
 afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
 // `session` is the conversation the command runs in, null for a plain terminal.
-const runIn = (session, args, { input, cwd } = {}) => new Promise((resolve, reject) => {
+const runIn = (session, args, { input, cwd, pid } = {}) => new Promise((resolve, reject) => {
   const env = { ...process.env, DOCKET_DIR: dir, CLAUDE_CODE_SESSION_ID: session };
   if (!session) delete env.CLAUDE_CODE_SESSION_ID;
+  delete env.CLAUDE_PID; // the Claude Code these tests may run under
+  if (pid) env.CLAUDE_PID = String(pid);
   const child = spawn(process.execPath, [BIN, ...args], { env, cwd });
   const result = { out: '', err: '' };
   child.stdout.on('data', (d) => { result.out += d; });
@@ -125,6 +127,56 @@ test('hook helpers are silent and read hook JSON or the environment', async () =
   assert.equal((await json('show', A)).session.live, true);
   assert.deepEqual(await runIn(null, ['heartbeat'], { input: 'not json' }), silent);
   assert.deepEqual(await runIn(null, ['end']), silent);
+});
+
+test('a hook ties the docket to its Claude Code process; killing that makes it history', async () => {
+  const fake = () => spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+  const claude = fake();
+  const other = fake();
+  const kill = (child) => new Promise((r) => { child.on('close', r); child.kill('SIGKILL'); });
+  const live = async (id) => (await json('show', id)).session.live;
+  const file = path.join(dir, 'sessions', `${A}.json`);
+  try {
+    await runIn(A, ['heartbeat'], { pid: claude.pid });
+    // Idle for an hour: still live.
+    const meta = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(meta.process.pid, claude.pid);
+    fs.writeFileSync(file, JSON.stringify({ ...meta, lastSeenAt: new Date(Date.now() - 3600_000).toISOString() }));
+    assert.equal(await live(A), true);
+    // Another process leaving the same conversation does not end it.
+    await runIn(A, ['end'], { pid: other.pid });
+    assert.equal(await live(A), true);
+    // A pid that belongs to a different conversation's environment is not used.
+    await runIn(A, ['heartbeat'], { pid: other.pid, input: JSON.stringify({ session_id: B }) });
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'sessions', `${B}.json`), 'utf8')).process, undefined);
+    await kill(claude);
+    assert.equal(await live(A), false);
+  } finally {
+    claude.kill('SIGKILL');
+    other.kill('SIGKILL');
+  }
+});
+
+test('inbox: prints what others changed, once, and nothing otherwise', async () => {
+  const input = JSON.stringify({ session_id: A, hook_event_name: 'UserPromptSubmit', prompt: 'hi' });
+  const inbox = () => runIn(null, ['inbox'], { input });
+  const nothing = { out: '', err: '', code: 0 };
+  assert.deepEqual(await inbox(), nothing);
+  await run('add', 'Raised beds or pots?', '--ask');
+  assert.deepEqual(await inbox(), nothing);
+  await plain('answer', '1', 'pots', '--session', A, '--as', 'me');
+  await plain('add', 'Order seeds', '--session', A, '--as', 'me');
+  assert.deepEqual(await inbox(), {
+    ...nothing, out: 'Docket: answer to 1 "Raised beds or pots?": pots\nDocket: 2 added by me: "Order seeds"\n',
+  });
+  assert.deepEqual(await inbox(), nothing);
+  assert.deepEqual(await runIn(null, ['inbox']), nothing);
+});
+
+test('inbox: of many calls at once, one gets each change', async () => {
+  for (let i = 0; i < 5; i++) await run('add', `Item ${i}`, '--as', 'me');
+  const outs = await Promise.all(Array.from({ length: 10 }, () => run('inbox')));
+  assert.deepEqual(outs.map((r) => r.out.split('\n').length - 1).sort((a, b) => a - b), [...Array(9).fill(0), 5]);
 });
 
 test('actor: --as wins, otherwise claude when not a terminal', async () => {
