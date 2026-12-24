@@ -64,7 +64,8 @@ const hintsFor = (items: readonly Item[], key: string | null): readonly string[]
   return [first, ...(item.ask ? ['r answer'] : []), ...HINTS]
 }
 
-// How the pane's own message to Claude begins. It is never a title.
+// How the pane's own message to Claude begins. It is never a title. Must match
+// UPDATE_PREFIX in lib/store.mjs, which this mod cannot import.
 const UPDATE = 'Docket update from the owner:'
 const isUpdate = (text: string) => text.trimStart().startsWith(UPDATE)
 

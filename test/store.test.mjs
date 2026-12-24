@@ -235,6 +235,18 @@ test('the automatic title follows along until someone names the docket', async (
   assert.equal(await title(), 'Kitchen');
 });
 
+test("the pane's update message is never an automatic title, but a person may use it", async () => {
+  const title = async () => (await store.read(S)).session.title;
+  const update = `${store.UPDATE_PREFIX}\n1 "Sow beans" by me: done`;
+  await store.heartbeat(S, { title: update });
+  assert.equal(await title(), null);
+  await store.heartbeat(S, { title: 'Plan the garden' });
+  await store.heartbeat(S, { title: ` ${store.UPDATE_PREFIX}` });
+  assert.equal(await title(), 'Plan the garden');
+  await store.setTitle(S, store.UPDATE_PREFIX);
+  assert.equal(await title(), store.UPDATE_PREFIX);
+});
+
 test('list: live first, then newest, with counts', async () => {
   at('2026-12-20T10:00');
   await store.heartbeat('old');

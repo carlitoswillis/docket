@@ -129,6 +129,17 @@ test('hook helpers are silent and read hook JSON or the environment', async () =
   assert.deepEqual(await runIn(null, ['end']), silent);
 });
 
+test("hooks never title a docket with the pane's update message", async () => {
+  const session_title = 'Docket update from the owner:';
+  const input = JSON.stringify({ session_id: B, session_title });
+  for (const name of ['heartbeat', 'inbox']) {
+    await runIn(null, [name], { input });
+    assert.equal((await json('show', B)).session.title, null);
+  }
+  await runIn(B, ['heartbeat', '--title', session_title]);
+  assert.equal((await json('show', B)).session.title, null);
+});
+
 test('a hook ties the docket to its Claude Code process; killing that makes it history', async () => {
   const fake = () => spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
   const claude = fake();
