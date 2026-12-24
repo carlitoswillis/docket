@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { addArgs, summary } from '../hooks/register'
+import { addArgs, message, summary } from '../hooks/register'
 
 const item = (id: number, text: string, more = {}) => ({
   id, text, state: 'open', owner: 'claude', ask: false, answer: null, ...more,
@@ -60,6 +60,8 @@ async function world($: any, on: any, items: ReturnType<typeof item>[], refuse?:
     sent.push(e)
     return { text: e.text }
   })
+  on('session.redact', (_: unknown, e: any) => ({ value: e.text }))
+  on('classic.UserPromptSubmit', () => ({}))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.advance(1100)
   return { calls, clock, sent, inbox }
@@ -153,4 +155,35 @@ test('quiet leaves the inbox for the next prompt', async ($, on) => {
   await clock.advance(12_000)
   expect(calls.includes('inbox')).toBe(false)
   await ui.unmount()
+})
+
+const submitted = ($: any, prompt: string, more = {}) =>
+  $.classic.UserPromptSubmit({ prompt, ...more })
+const titles = (calls: string[]) => calls.filter(call => call.startsWith('heartbeat --title'))
+
+test('a docket update is not the first prompt; the next typed one is', async ($, on) => {
+  const { calls } = await world($, on, [])
+  await submitted($, message('1 "Buy soil" by me: done'))
+  expect(titles(calls)).toEqual([])
+  await submitted($, 'Plan the garden\nwith raised beds', { source: 'user' })
+  expect(titles(calls)).toEqual(['heartbeat --title Plan the garden'])
+})
+
+test('a docket update is not taken from the session title either', async ($, on) => {
+  const { calls } = await world($, on, [])
+  const session_title = 'Docket update from the owner:'
+  await submitted($, message('1 "Buy soil" by me: done'), { session_title })
+  expect(titles(calls)).toEqual([])
+  await submitted($, 'Plan the garden', { session_title })
+  expect(titles(calls)).toEqual(['heartbeat --title Plan the garden'])
+})
+
+test('a prompt a plugin sent is not the first prompt, whatever it says', async ($, on) => {
+  const { calls } = await world($, on, [])
+  const origin = { kind: 'plugin', name: 'nightly' }
+  await $.prompt.submit({ text: 'Run the nightly check', origin } as any)
+  await submitted($, 'Run the nightly check')
+  expect(titles(calls)).toEqual([])
+  await submitted($, 'Plan the garden')
+  expect(titles(calls)).toEqual(['heartbeat --title Plan the garden'])
 })

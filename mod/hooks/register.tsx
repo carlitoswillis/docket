@@ -64,8 +64,12 @@ const hintsFor = (items: readonly Item[], key: string | null): readonly string[]
   return [first, ...(item.ask ? ['r answer'] : []), ...HINTS]
 }
 
+// How the pane's own message to Claude begins. It is never a title.
+const UPDATE = 'Docket update from the owner:'
+const isUpdate = (text: string) => text.trimStart().startsWith(UPDATE)
+
 export const message = (lines: string) =>
-  `Docket update from the owner:\n${lines}\n` +
+  `${UPDATE}\n${lines}\n` +
   '(Act on answers and on new items that are yours. A tick or a rewording is only for you to know. ' +
   'Keep any reply to a line.)'
 
@@ -89,6 +93,8 @@ let unsent: { id: string; lines: string } | null = null
 let beat: Promise<unknown> = Promise.resolve()
 let isReading = false
 let writes: Promise<unknown> = Promise.resolve()
+// Prompts a plugin sent, until the settings hook's event, which does not say so, has passed.
+const fromPlugins = new Set<string>()
 
 async function patch($: EngineInterface, change: Partial<View>) {
   const now = await read($, view)
@@ -333,12 +339,21 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('prompt.submit', ($, e, next) => {
+    if (e.origin.kind === 'plugin') fromPlugins.add(e.text.trim())
+    return next(e)
+  })
+
   // What the conversation is called: its own name once it has one, else how it began.
   on('classic.UserPromptSubmit', async ($, e, next) => {
-    const isTyped = e.source === undefined || e.source === 'user'
-    const hasTitle = title !== null || (await read($, view)).docket?.title
+    const isFromPlugin = fromPlugins.delete(e.prompt.trim()) || isUpdate(e.prompt)
+    const isTyped = !isFromPlugin && (e.source === undefined || e.source === 'user')
+    const known = title ?? (await read($, view)).docket?.title
+    // An update that got in as a title does not count: the next typed prompt replaces it.
+    const hasTitle = Boolean(known) && !isUpdate(known!)
     const first = isTyped && !hasTitle ? await $.session.redact(e.prompt.trim().split('\n')[0]!) : ''
-    const wanted = (e.session_title || first).slice(0, TITLE_LENGTH)
+    const named = e.session_title && !isUpdate(e.session_title) ? e.session_title : ''
+    const wanted = (named || first).slice(0, TITLE_LENGTH)
     if (wanted && wanted !== title) {
       title = wanted
       if (session) heartbeat($, session)
