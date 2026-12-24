@@ -1,0 +1,99 @@
+#!/usr/bin/env node
+import * as store from '../lib/store.mjs';
+
+const HELP = `docket                                   everything open
+docket <topic>                           one topic
+docket add <topic> "<text>" [--me|--claude] [--ask]
+docket start|done|reopen <id>
+docket give <id> --me|--claude
+docket edit <id> "<text>"
+docket goal <topic> "<text>"
+docket drop <id>                         archive without doing
+docket undo                              reverse the last change
+Options: --json, --as <name>`;
+
+class UsageError extends Error {}
+
+function parseArgs(argv) {
+  const words = [], flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--') { words.push(...argv.slice(i + 1)); break; }
+    if (arg === '--as') {
+      flags.as = argv[++i];
+      if (!flags.as) throw new UsageError('--as needs a name.');
+    } else if (['--me', '--claude', '--ask', '--json', '--help'].includes(arg)) flags[arg.slice(2)] = true;
+    else if (arg === '-h') flags.help = true;
+    else if (arg.startsWith('--')) throw new UsageError(`Unknown option ${arg}. Put -- before text that starts with dashes.`);
+    else words.push(arg);
+  }
+  if (flags.me && flags.claude) throw new UsageError('Pick one of --me and --claude.');
+  if (flags.ask && flags.claude) throw new UsageError('--ask is a question for the owner, so it cannot be --claude.');
+  return { words, flags, owner: flags.me ? 'me' : flags.claude ? 'claude' : undefined };
+}
+
+const state = (to) => ({ args: ['id'], run: ([id], o) => store.setState(id, to, o) });
+const COMMANDS = {
+  add: { args: ['topic', '"text"'], flags: ['me', 'claude', 'ask'], run: ([t, text], o) => store.add(t, text, o) },
+  start: state('doing'),
+  done: state('done'),
+  reopen: state('open'),
+  give: {
+    args: ['id'], flags: ['me', 'claude'],
+    run: ([id], o) => {
+      if (!o.owner) throw new UsageError('Say who: docket give <id> --me or --claude.');
+      return store.give(id, o.owner, o);
+    },
+  },
+  edit: { args: ['id', '"text"'], run: ([id, text], o) => store.edit(id, text, o) },
+  goal: { args: ['topic', '"text"'], run: ([t, text], o) => store.setGoal(t, text, o) },
+  drop: { args: ['id'], run: ([id], o) => store.drop(id, o) },
+  undo: { args: [], run: (_, o) => store.undo(o) },
+};
+
+async function main() {
+  const { words, flags, owner } = parseArgs(process.argv.slice(2));
+  if (flags.help || words[0] === 'help') return console.log(HELP);
+
+  const command = Object.hasOwn(COMMANDS, words[0] ?? '') ? COMMANDS[words[0]] : null;
+  const stray = ['me', 'claude', 'ask'].find((f) => flags[f] && !command?.flags?.includes(f));
+  if (stray) throw new UsageError(`--${stray} does not apply here.`);
+
+  if (command) {
+    const args = words.slice(1);
+    if (args.length !== command.args.length) {
+      const want = ['docket', words[0], ...command.args.map((a) => (a.startsWith('"') ? a : `<${a}>`))].join(' ');
+      throw new UsageError(`Usage: ${want}${args.length > command.args.length ? '  (quote names and text with spaces)' : ''}`);
+    }
+    const actor = flags.as ?? (process.stdout.isTTY ? 'me' : 'claude');
+    const result = await command.run(args, { owner, ask: Boolean(flags.ask), actor });
+    if (flags.json) return console.log(JSON.stringify(result, null, 2));
+    const { undid, before, after, noop } = result.change;
+    if (undid) console.log(`undid ${undid.action} ${(before ?? after)?.id ?? ''}`.trimEnd() + ` by ${undid.actor}`);
+    if (noop) console.error('(no change)');
+    return console.log(store.formatTopic(result.topic));
+  }
+
+  if (words.length > 1) throw new UsageError(`Unknown command "${words[0]}". Try docket help.`);
+  const all = await store.read();
+  let out = all;
+  if (words.length) {
+    out = all.topics.find((t) => t.name.toLowerCase() === words[0].trim().toLowerCase());
+    if (!out) {
+      const names = all.topics.map((t) => t.name).join(', ') || 'none yet';
+      throw new store.DocketError('not_found', `No topic "${words[0]}". Topics: ${names}.`);
+    }
+  }
+  console.log(flags.json ? JSON.stringify(out, null, 2) : words.length ? store.formatTopic(out) : store.formatAll(all));
+  for (const { line, text } of all.unparsed) console.error(`note: docket.md line ${line} not understood, left as is: ${text}`);
+}
+
+main().catch((error) => {
+  if (error instanceof UsageError) {
+    console.error(error.message);
+    process.exitCode = 2;
+  } else if (error instanceof store.DocketError || error.code === 'busy') {
+    console.error(error.message);
+    process.exitCode = 1;
+  } else throw error;
+});
