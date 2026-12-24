@@ -118,6 +118,7 @@ both, so Mine shows everything waiting on you, however old the conversation.
 
 A square is yours, a circle is Claude's, and `?` is a question for you. Tap a mark to
 finish an item, its text for everything else, or a title to change the title or goal.
+Type under a question to answer it: the move becomes Claude's, and the mark a circle.
 The page updates as the files change.
 
 <img src="docs/screenshots/phone-dark.png" width="300" alt="The panel on a phone, dark"> <img src="docs/screenshots/phone-sheet.png" width="300" alt="Editing one item on a phone">
