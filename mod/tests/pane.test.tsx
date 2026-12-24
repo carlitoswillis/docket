@@ -122,7 +122,7 @@ test('a conversation that ends closes its docket; turning the mod off does not',
 test('a burst of changes reaches Claude as one message', async ($, on) => {
   const { calls, clock, sent, inbox } = await world($, on, [item(1, 'Measure the plot'), item(2, 'Buy soil')])
   const ui = await $.ui.mount(PANE)
-  inbox.push('done 1 "Measure the plot"\n')
+  inbox.push('Docket: 1 "Measure the plot" by me: done\n')
   await ui.press({ key: 'item:1' })
   await clock.advance(3000)
   await ui.press({ key: 'item:2' })
@@ -130,7 +130,7 @@ test('a burst of changes reaches Claude as one message', async ($, on) => {
   expect(sent).toHaveLength(0)
   await clock.advance(9000)
   expect(sent).toHaveLength(1)
-  expect(sent[0].text).toMatch(/^Docket update from the owner:\ndone 1 "Measure the plot"\n/)
+  expect(sent[0].text).toMatch(/^Docket update from the owner:\n1 "Measure the plot" by me: done\n/)
   expect(calls.filter(call => call === 'inbox').length).toBe(1)
   await ui.unmount()
 })

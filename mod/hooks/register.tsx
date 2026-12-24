@@ -197,7 +197,8 @@ async function tell($: EngineInterface, id: string) {
   pauseBegan = null
   if (id !== session || (await read($, view)).isQuiet) return
   const ran = await cli($, id, ['inbox'])
-  const fresh = ran.isOk ? ran.stdout.trim() : ''
+  // Each line names the docket for a reader without this message around it.
+  const fresh = ran.isOk ? ran.stdout.trim().replace(/^Docket: /gm, '') : ''
   const lines = [unsent?.id === id ? unsent.lines : '', fresh].filter(Boolean).join('\n')
   if (!lines) return
   unsent = null

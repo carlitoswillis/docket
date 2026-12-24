@@ -137,7 +137,37 @@ run twice.
 
 ## Claude Code pane
 
-*To be written.*
+`mod/` is a Claude Code mod that shows the conversation's docket beside the chat: a
+sidebar in a wide terminal, a framed block above the prompt in a narrow one.
+
+```
+claude --plugin-dir /path/to/docket/mod
+```
+
+`/docket` opens the pane and gives it the keyboard; Esc returns to the prompt.
+
+```
+ Ready for planting by the first warm week
+
+┃○ ? Raised beds or pots? @me
+ ◐ Draft a planting calendar @claude
+ ✓ Measure the plot @claude
+
+ enter answer  space done  s start  g give
+ e edit  a add  d drop  u undo
+```
+
+Enter or a click ticks an item, or answers a question that is still waiting. A new item is
+Claude's unless its text ends in `@me`. With the pane closed, one dim line under the prompt
+gives the count. `/docket add <text>`, `goal`, `done`, `start`, `reopen`, `drop` and `undo`
+work without opening it.
+
+After a few seconds' pause, what you changed is sent to Claude as one message, which starts
+a turn if Claude is idle and waits for the running tool call if not. `/docket quiet` turns
+that off for the conversation; the prompt hook still tells Claude at your next prompt.
+
+Tests: `claude plugin test mod`. The pane is drawn by Claude Code itself, so use the web
+panel from a phone.
 
 ## Panel
 
